@@ -127,9 +127,13 @@ const main = async () => {
   console.error(`查詢 ${ids.length} 首歌…\n`)
   const features = await loadFeatures(ids)
   const songs = []
-  for (const id of ids) {
-    const item = features.get(id)
-    songs.push({ name: await loadName(id), bpm: bpmOf(item), key: keyOf(item) })
+  for (let start = 0; start < ids.length; start += 10) {
+    const group = ids.slice(start, start + 10)
+    const names = await Promise.all(group.map(loadName))
+    group.forEach((id, index) => {
+      const item = features.get(id)
+      songs.push({ name: names[index], bpm: bpmOf(item), key: keyOf(item) })
+    })
   }
 
   const usable = songs.filter(song => song.bpm !== null && song.key !== null)
