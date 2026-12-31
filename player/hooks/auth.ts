@@ -168,18 +168,14 @@ async function freshTokens($: EngineInterface, stale: string | null): Promise<To
 }
 
 /** Calls the Web API; `null` when the person has to sign in again. */
-export async function callApi($: EngineInterface, method: 'GET' | 'PUT' | 'DELETE', path: string, body?: object) {
+export async function callApi($: EngineInterface, method: 'GET' | 'PUT' | 'DELETE', path: string) {
   let stale: string | null = null
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const tokens = await freshTokens($, stale)
     if (tokens === null) return null
     const answer = await $.http.fetch(`https://api.spotify.com/v1${path}`, {
       method,
-      headers: {
-        Authorization: `Bearer ${tokens.access}`,
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      headers: { Authorization: `Bearer ${tokens.access}` },
     })
     if (answer.status !== 401) return answer
     stale = tokens.access
