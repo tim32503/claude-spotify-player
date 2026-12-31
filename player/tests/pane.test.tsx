@@ -99,87 +99,59 @@ const answered = (body: unknown, status = 200) => ({
   value: { status, ok: status === 200, headers: {}, text: JSON.stringify(body) },
 })
 
-test('follows synced lyrics between polls, only once turned on', async ($, on) => {
+test('shows the song alone when minimized, and forgets what lyrics and DJ mode stored', async ($, on) => {
   const time = mock.clock(on)
-  mock.store(on)
+  const held = new Map<string, unknown>([
+    ['isLyricsOn', true],
+    ['djOrder', 'key'],
+    ['tempos', { zzzzzzzzzz: [120, 0, 1] }],
+    ['pins', ['spotify:playlist:abcdefghij']],
+  ])
+  on('store.get', (_, e) => ({ value: held.get(e.key) }))
+  on('store.delete', (_, e) => {
+    held.delete(e.key)
+    return { value: undefined }
+  })
   const urls: string[] = []
   on('command.register', () => ({ value: { command: 'spotify' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('ui.panes', () => ({ value: [] }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  const scripts: string[] = []
-  on('process.run', (_, e) => {
-    scripts.push(e.argv[2] ?? '')
-    return ran(TRACK.replace('paused', 'playing'))
-  })
+  on('process.run', () => ran(TRACK))
   on('http.fetch', (_, e) => {
     urls.push(e.url)
-    return e.url.includes('/get?')
-      ? answered({}, 404)
-      : answered([
-          { duration: 300, syncedLyrics: '[00:00.00]wrong version' },
-          { duration: 183, syncedLyrics: '[00:12.00]line one\n[00:14.00]line two\n[00:59.00]line three' },
-        ])
+    return answered({}, 404)
   })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await time.settle()
   expect(urls.length).toBe(0)
+  expect([...held.keys()].join(' ')).toBe('pins')
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await ui.press({ key: 'lyrics' })
-  await time.settle()
-  expect(urls.length).toBe(2)
-  // Drawn in the `lines` region, or straight in the pane where there is no Svg.
-  const scope = (await ui.find({ key: 'lines' })) === undefined ? {} : { in: 'lines' }
-  // The pane's own tree must not hold the lines: a tree that changes with each
-  // one is drawn anew, and the person's scroll position moves.
-  if (scope.in !== undefined) expect(await ui.find({ type: 'Text', text: /line one/ })).toBeUndefined()
-  expect((await ui.find({ type: 'Text', text: /line one/, ...scope }))?.props.weight).toBe('semibold')
-  expect(await ui.find({ type: 'Text', text: /wrong/, ...scope })).toBeUndefined()
-
-  await time.advance(1500)
-  await ui.advance(300)
-  expect((await ui.find({ type: 'Text', text: /line one/, ...scope }))?.props.weight).toBe('regular')
-  expect((await ui.find({ type: 'Text', text: /line two/, ...scope }))?.props.weight).toBe('semibold')
-
-  await ui.press({ key: 'line-2' })
-  expect(scripts.some(s => s.endsWith('set player position to 59'))).toBe(true)
-
-  await ui.press({ key: 'lyrics' })
-  expect(await ui.find({ type: 'Text', text: /line/ })).toBeUndefined()
+  expect(await ui.find({ key: 'lyrics' })).toBeUndefined()
+  expect(await ui.find({ key: 'dj' })).toBeUndefined()
   await ui.unmount()
-
   const widget = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
   expect(await widget.find({ type: 'Text', text: /測試曲/ })).toBeDefined()
   expect(await widget.find({ type: 'Button' })).toBeUndefined()
   await widget.unmount()
 })
 
-for (const [name, answer, find] of [
-  ['missing', answered([]), { type: 'Text', text: /找不到/ }],
-  ['unreachable', answered({}, 500), { key: 'retry-lyrics' }],
-  ['unsynced', answered([{ duration: 300, plainLyrics: 'only words\n2\n3\n4\n5\n6\nlast words' }]), { type: 'Text', text: /only words/ }],
-] as const) {
-  test(`says so when lyrics are ${name}, with the choice remembered`, async ($, on) => {
-    const time = mock.clock(on)
-    mock.store(on, { isLyricsOn: true })
-    on('command.register', () => ({ value: { command: 'spotify' } }))
-    on('ui.open', () => ({ value: { isPlaced: true } }))
-    on('session.start', (_, e) => ({ cwd: e.cwd }))
-    on('process.run', () => ran(TRACK))
-    on('http.fetch', () => answer)
-    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-    await time.settle()
-    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-    expect(await ui.find(find)).toBeDefined()
-    if (name === 'unsynced') {
-      expect(await ui.find({ type: 'Text', text: /last words/ })).toBeUndefined()
-      await ui.press({ key: 'whole-lyrics' })
-      expect(await ui.find({ type: 'Text', text: /last words/ })).toBeDefined()
-    }
-    await ui.unmount()
+test('starts even when the store cannot be written', async ($, on) => {
+  const time = mock.clock(on)
+  on('store.get', () => ({ value: undefined }))
+  on('store.delete', () => {
+    throw new Error('locked')
   })
-}
+  on('command.register', () => ({ value: { command: 'spotify' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('process.run', () => ran(TRACK))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await time.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /測試曲/ })).toBeDefined()
+  await ui.unmount()
+})
 
 test('dragging the bar seeks once, on release, and keeps its place meanwhile', async ($, on) => {
   const time = mock.clock(on)

@@ -6,7 +6,11 @@
   "plugins": [
     {
       "name": "spotify-player",
-      "source": "./"
+      "source": "./player"
+    },
+    {
+      "name": "synced-lyrics",
+      "source": "./lyrics"
     }
   ]
 }

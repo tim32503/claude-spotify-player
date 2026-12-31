@@ -1,0 +1,11 @@
+{
+  "name": "synced-lyrics",
+  "version": "1.0.0",
+  "description": "Follow synced lyrics from LRCLIB in a pane beside the chat, for the song playing on this Mac (for Spotify)",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "兩盒"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/tim32503/claude-spotify-player"
+}
