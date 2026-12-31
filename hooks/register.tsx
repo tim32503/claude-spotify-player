@@ -1,9 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Account, Cover, Like, Lyrics, PlayerView, Playlist, RepeatMode, Search, SearchHit, SliderProps, Track } from '../types'
+import type { Account, Cover, Like, LinesProps, LyricLine, Lyrics, PlayerView, Playlist, RepeatMode, Search, SearchHit, SliderProps, Track } from '../types'
 import { callApi, isSetUp, isSignedIn, REDIRECT, setUp, signIn, signOut } from './auth'
-import { GREEN, heart, LOUDER, magnifier, microphone, NEXT, PAUSE, pin, PLAY, playlist, PREVIOUS, QUIETER, repeat, REPEAT_ONE, shuffle, sizeOf } from './icons'
+import { GREEN, heart, LOUDER, magnifier, microphone, NEXT, PAUSE, pin, PLAY, playlist, PREVIOUS, QUIETER, repeat, REPEAT_ONE, shuffle, sizeOf, TRASH } from './icons'
 import { exactUrl, lineAt, pick, searchUrl, trackKey } from './lyrics'
 import { asPins, asPlaylists, nameUrl, pinnedFirst, readLink } from './playlists'
 import { readHits, searchPath } from './search'
@@ -18,11 +18,15 @@ const LIBRARY_MAX = 500
 const LINES_BEFORE = 2
 const LINES_AFTER = 5
 const PLAIN_GLANCE = 6
+// Room for the eight lines shown, whatever they say, so what is below stays put.
+const LINES_HEIGHT = 14
+// The play button is 40 pixels, two rows of the desktop's 20.
+const TRANSPORT_ROWS = 2
 
 const view = atom(
   { plugin: 'spotify-player', key: 'view' } as const,
   { kind: 'loading' } as PlayerView,
-  { shape: 'view-3' },
+  { shape: 'view-4' },
 )
 const cover = atom(
   { plugin: 'spotify-player', key: 'cover' } as const,
@@ -34,6 +38,9 @@ const lyrics = atom(
   null as Lyrics,
   { shape: 'lyrics-1' },
 )
+// Read while drawing only where nothing draws itself: a pane redrawn on a timer
+// puts the focus back on the last button pressed, and scrolls up to it.
+const position = atom({ plugin: 'spotify-player', key: 'position' } as const, 0)
 const activeLine = atom({ plugin: 'spotify-player', key: 'activeLine' } as const, -1)
 const isLyricsOn = atom({ plugin: 'spotify-player', key: 'isLyricsOn' } as const, false)
 const isLyricsWhole = atom({ plugin: 'spotify-player', key: 'isLyricsWhole' } as const, false)
@@ -79,7 +86,7 @@ const tellSpotify = (command: string) =>
   `if application "Spotify" is running then tell application "Spotify" to ${command}`
 
 const parse = (stdout: string): PlayerView => {
-  const [kind, state, name, artist, album, artUrl, duration, position, volume, shuffling, repeating, uri] =
+  const [kind, state, name, artist, album, artUrl, duration, , volume, shuffling, repeating, uri] =
     stdout.replace(/\n$/, '').split('\u001f')
 
   if (kind === 'closed' || kind === 'idle') return { kind }
@@ -94,7 +101,6 @@ const parse = (stdout: string): PlayerView => {
       album: album ?? '',
       artUrl: artUrl ?? '',
       duration: Number(duration) || 0,
-      position: Math.floor((Number(position) || 0) / 1000),
       volume: Number(volume) || 0,
       isShuffling: shuffling === 'true',
       isRepeating: repeating === 'true',
@@ -137,13 +143,38 @@ let repeatReadAt = 0
 let searchCount = 0
 let likeUri = ''
 
+/** Where the song is now, in milliseconds, reckoned from the last poll. */
+const playhead = async ($: EngineInterface) =>
+  anchor === null ? 0 : anchor.ms + (anchor.isPlaying ? (await $.clock.now()) - anchor.at : 0)
+
+const seekProps = (ms: number, seconds: number, isThin: boolean): SliderProps => ({
+  value: Math.min(seconds, Math.floor(ms / 1000)),
+  max: seconds,
+  color: GREEN,
+  hasTimes: true,
+  isThin,
+})
+
+const linesProps = (all: readonly LyricLine[], ms: number): LinesProps => {
+  const sung = lineAt(all, ms)
+  const first = Math.max(0, sung - LINES_BEFORE)
+
+  return {
+    rows: all.slice(first, first + LINES_BEFORE + 1 + LINES_AFTER).map((row, i) => ({
+      index: first + i,
+      at: row.at,
+      words: row.words || '♪',
+    })),
+    sung,
+  }
+}
+
 const followLine = async ($: EngineInterface) => {
   if (anchor === null || !(await read($, isLyricsOn))) return
   const words = await read($, lyrics)
   if (words === null || words.lines.length === 0) return
 
-  const elapsed = anchor.isPlaying ? (await $.clock.now()) - anchor.at : 0
-  const line = lineAt(words.lines, anchor.ms + elapsed)
+  const line = lineAt(words.lines, await playhead($))
   if (line !== (await read($, activeLine))) await update($, activeLine, () => line)
 }
 
@@ -218,8 +249,9 @@ const readRepeat = async ($: EngineInterface) => {
       context?: { uri?: unknown } | null
     }
     const uri = typeof context?.uri === 'string' ? context.uri : ''
-    await update($, playing, () => uri)
-    if (mode === 'off' || mode === 'context' || mode === 'track') await update($, repeatMode, () => mode)
+    if (uri !== (await read($, playing))) await update($, playing, () => uri)
+    const isMode = mode === 'off' || mode === 'context' || mode === 'track'
+    if (isMode && mode !== (await read($, repeatMode))) await update($, repeatMode, () => mode)
   } catch {
     // The scripted on or off still shows.
   }
@@ -324,6 +356,8 @@ const refresh = async ($: EngineInterface) => {
     if (next.kind === 'track' && next.track.isRepeating !== wasRepeating) repeatReadAt = 0
   }
   if (next.kind === 'track') {
+    const seconds = Math.floor((anchor?.ms ?? 0) / 1000)
+    if (seconds !== (await read($, position))) await update($, position, () => seconds)
     void loadCover($, next.track.artUrl)
     void loadLyrics($, next.track)
     void readLike($, next.track.uri)
@@ -482,10 +516,27 @@ export const register: Register = on => {
   })
 
   on('ui.message', { element: 'seek' }, async ($, e) => {
-    const value = Number((e.data as { value?: unknown } | null)?.value)
-    if (Number.isFinite(value)) await act($, `set player position to ${Math.max(0, Math.round(value))}`)
+    const { value, isThin } = (e.data ?? {}) as { value?: unknown; isThin?: unknown }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      await act($, `set player position to ${Math.max(0, Math.round(value))}`)
+    }
+    const now = await read($, view)
 
-    return {}
+    return now.kind === 'track'
+      ? { props: seekProps(await playhead($), now.track.duration, isThin === true) }
+      : {}
+  })
+
+  on('ui.message', { element: 'lines' }, async ($, e) => {
+    const { at } = (e.data ?? {}) as { at?: unknown }
+    if (typeof at === 'number' && Number.isFinite(at)) {
+      await act($, `set player position to ${Math.max(0, at) / 1000}`)
+    }
+    const words = await read($, lyrics)
+
+    return words !== null && words.lines.length > 0
+      ? { props: linesProps(words.lines, await playhead($)) }
+      : {}
   })
 
   on('ui.message', { element: 'volume' }, async ($, e) => {
@@ -507,7 +558,6 @@ export const register: Register = on => {
     const art = await read($, cover)
     const isOn = await read($, isLyricsOn)
     const words = await read($, lyrics)
-    const line = await read($, activeLine)
     const saved = await read($, playlists)
     const pinned = await read($, pins)
     const isPicking = await read($, isPickerOn)
@@ -644,15 +694,10 @@ export const register: Register = on => {
             <Box flexGrow={1} flexShrink={1} minWidth={0}>
               <Text wrap="truncate-end">{one.name}</Text>
             </Box>
-            {saved.some(other => other.uri === one.uri) && (
-              <Button
-                key={`remove-${one.uri}`}
-                label="移除"
-                plain
-                dimColor
-                onPress={() => changePlaylists($, list => list.filter(other => other.uri !== one.uri))}
-              />
-            )}
+            {saved.some(other => other.uri === one.uri) &&
+              control(`remove-${one.uri}`, '移除', TRASH, () =>
+                changePlaylists($, list => list.filter(other => other.uri !== one.uri)),
+              )}
             {control(
               `pin-${one.uri}`,
               pinned.includes(one.uri) ? '取消釘選' : '釘選',
@@ -789,6 +834,10 @@ export const register: Register = on => {
     const isLiked = heard.uri === track.uri && heard.isLiked === true
     const repeating: RepeatMode =
       me.status === 'in' && apiRepeat !== null ? apiRepeat : track.isRepeating ? 'context' : 'off'
+    const ms = await playhead($)
+    const isSelfDrawn = Client !== null && Svg !== null && e.props.placement !== 'widget'
+    const line = isSelfDrawn ? -1 : await read($, activeLine)
+    const seconds = Client === null ? await read($, position) : 0
     const first = Math.max(0, line - LINES_BEFORE)
     // Spotify reports a set volume one lower, so step between whole tens.
     const volumeBy = (step: number) =>
@@ -797,11 +846,11 @@ export const register: Register = on => {
     const percent = (value: number, max: number) =>
       `${Math.min(100, Math.max(0, Math.round((value / Math.max(1, max)) * 100)))}%`
 
-    const slider = (value: number, max: number, color: string, hasTimes: boolean): SliderProps => ({
+    const slider = (value: number): SliderProps => ({
       value,
-      max,
-      color,
-      hasTimes,
+      max: 100,
+      color: 'inactive',
+      hasTimes: false,
       isThin: Svg !== null,
     })
 
@@ -851,20 +900,28 @@ export const register: Register = on => {
               module="./slider.tsx"
               width="100%"
               height={2}
-              props={slider(track.position, track.duration, GREEN, true)}
+              props={seekProps(ms, track.duration, Svg !== null)}
             />
           ) : (
             <Box flexDirection="column" gap="xs">
-              {bar(track.position, track.duration, GREEN)}
+              {bar(seconds, track.duration, GREEN)}
               <Box justifyContent="space-between">
-                <Text size="caption" dimColor tabular>{clock(track.position)}</Text>
+                <Text size="caption" dimColor tabular>{clock(seconds)}</Text>
                 <Text size="caption" dimColor tabular>{clock(track.duration)}</Text>
               </Box>
             </Box>
           )}
         </Box>
 
-        <Box justifyContent="center" alignItems="center" gap="lg">
+        {/* A set height: each redraw loads the play button's picture anew, and a
+            row that shrinks meanwhile moves the scroll position, which redraws. */}
+        <Box
+          justifyContent="center"
+          alignItems="center"
+          gap="lg"
+          flexShrink={0}
+          {...(Svg === null ? {} : { height: TRANSPORT_ROWS })}
+        >
           {control('shuffle', track.isShuffling ? '隨機：開' : '隨機：關', shuffle(track.isShuffling), () =>
             act($, `set shuffling to ${!track.isShuffling}`),
           )}
@@ -890,7 +947,7 @@ export const register: Register = on => {
                 module="./slider.tsx"
                 flexGrow={1}
                 height={1}
-                props={slider(track.volume, 100, 'inactive', false)}
+                props={slider(track.volume)}
               />
             ) : (
               <Box flexGrow={1} flexShrink={1}>{bar(track.volume, 100, 'inactive')}</Box>
@@ -914,6 +971,8 @@ export const register: Register = on => {
               <Text dimColor>純音樂，沒有歌詞。</Text>
             ) : song.status === 'failed' ? (
               <Button key="retry-lyrics" label="歌詞載入失敗，重試" onPress={() => setLyrics($, true)} />
+            ) : song.lines.length > 0 && Client !== null && Svg !== null ? (
+              <Client key="lines" module="./lines.tsx" width="100%" height={LINES_HEIGHT} props={linesProps(song.lines, ms)} />
             ) : song.lines.length > 0 ? (
               song.lines.slice(first, first + LINES_BEFORE + 1 + LINES_AFTER).map((row, i) => {
                 const isSung = first + i === line

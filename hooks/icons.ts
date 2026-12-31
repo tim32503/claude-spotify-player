@@ -31,6 +31,7 @@ export const magnifier = (isOn: boolean) =>
   stroked(isOn ? GREEN : INK, '<circle cx="10.500" cy="10.500" r="6.500"/><path d="M15.500 15.500L21 21"/>')
 export const pin = (isPinned: boolean) =>
   icon(18, `<g transform="rotate(45 12 12)" fill="none" stroke="${isPinned ? GREEN : INK}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15.500V22"/><path d="M8.500 2.500h7M9.500 2.500v6.300L6 13v2.500h12V13l-3.500-4.200V2.500" fill="${isPinned ? GREEN : 'none'}"/></g>`)
+export const TRASH = icon(18, `<g fill="none" stroke="${INK}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.500h16M9 6.500V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2.500M6 6.500l.9 13a1.500 1.500 0 0 0 1.500 1.500h7.200a1.500 1.500 0 0 0 1.500-1.500l.9-13M10 11v5.500M14 11v5.500"/></g>`)
 export const heart = (isLiked: boolean) =>
   icon(20, `<path d="M12 20.300C7 16.300 3 13 3 8.900A4.700 4.700 0 0 1 7.700 4.200c1.700 0 3.300.9 4.300 2.400 1-1.500 2.600-2.400 4.300-2.400A4.700 4.700 0 0 1 21 8.900c0 4.100-4 7.400-9 11.400z" fill="${isLiked ? GREEN : 'none'}" stroke="${isLiked ? GREEN : INK}" stroke-width="2" stroke-linejoin="round"/>`)
 export const playlist = (isOn: boolean) =>

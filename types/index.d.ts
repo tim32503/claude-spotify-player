@@ -5,7 +5,6 @@ export type Track = {
   album: string
   artUrl: string
   duration: number
-  position: number
   volume: number
   isShuffling: boolean
   isRepeating: boolean
@@ -50,6 +49,11 @@ export type SliderProps = {
   hasTimes: boolean
 }
 
+export type LinesProps = {
+  rows: { index: number; at: number; words: string }[]
+  sung: number
+}
+
 export type LyricLine = { at: number; words: string }
 
 export type Lyrics = {
@@ -68,6 +72,7 @@ declare module 'claude-code' {
       cover: Shaped<Cover>
       lyrics: Shaped<Lyrics>
       activeLine: number
+      position: number
       isLyricsOn: boolean
       isLyricsWhole: boolean
       playlists: Playlist[]

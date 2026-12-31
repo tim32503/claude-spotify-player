@@ -129,12 +129,18 @@ test('follows synced lyrics between polls, only once turned on', async ($, on) =
   await ui.press({ key: 'lyrics' })
   await time.settle()
   expect(urls.length).toBe(2)
-  expect((await ui.find({ type: 'Text', text: /line one/ }))?.props.weight).toBe('semibold')
-  expect(await ui.find({ type: 'Text', text: /wrong/ })).toBeUndefined()
+  // Drawn in the `lines` region, or straight in the pane where there is no Svg.
+  const scope = (await ui.find({ key: 'lines' })) === undefined ? {} : { in: 'lines' }
+  // The pane's own tree must not hold the lines: a tree that changes with each
+  // one is drawn anew, and the person's scroll position moves.
+  if (scope.in !== undefined) expect(await ui.find({ type: 'Text', text: /line one/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: /line one/, ...scope }))?.props.weight).toBe('semibold')
+  expect(await ui.find({ type: 'Text', text: /wrong/, ...scope })).toBeUndefined()
 
   await time.advance(1500)
-  expect((await ui.find({ type: 'Text', text: /line one/ }))?.props.weight).toBe('regular')
-  expect((await ui.find({ type: 'Text', text: /line two/ }))?.props.weight).toBe('semibold')
+  await ui.advance(300)
+  expect((await ui.find({ type: 'Text', text: /line one/, ...scope }))?.props.weight).toBe('regular')
+  expect((await ui.find({ type: 'Text', text: /line two/, ...scope }))?.props.weight).toBe('semibold')
 
   await ui.press({ key: 'line-2' })
   expect(scripts.some(s => s.endsWith('set player position to 59'))).toBe(true)
@@ -459,5 +465,36 @@ test('a sign-in from before likes asks for consent once', async ($, on) => {
   mayLike = true
   await ui.press({ key: 'like' })
   expect((await ui.find({ key: 'like' }))?.text).toBe('取消按讚')
+  await ui.unmount()
+})
+
+test('is not redrawn while a song plays, yet the time moves on', async ($, on) => {
+  const time = mock.clock(on)
+  mock.store(on)
+  on('command.register', () => ({ value: { command: 'spotify' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.panes', () => ({ value: [{ id: 'spotify', title: 'Spotify' }] as never }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  let ms = 13_000
+  on('process.run', () => ran(TRACK.replace('paused', 'playing').replace('13000', String(ms))))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await time.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // Icons load anew at each redraw, so the row of the tallest keeps its height.
+  const hasIcons = (await ui.find({ type: 'Svg' })) !== undefined
+  const heights = (await ui.findAll({ type: 'Box' })).map(one => one.props.height)
+  expect(!hasIcons || heights.includes(2)).toBe(true)
+  // What the last pane drawing handed the slider: a redraw would hand a new value.
+  const drawn = async () => JSON.stringify((await ui.find({ key: 'seek' }))?.props)
+  const before = await drawn()
+  expect(before.includes('"value":13')).toBe(true)
+
+  for (let i = 0; i < 10; i += 1) {
+    ms += 2000
+    await time.advance(2000)
+    await ui.advance(2000)
+  }
+  expect(await ui.find({ type: 'Text', text: '0:33', in: 'seek' })).toBeDefined()
+  expect(await drawn()).toBe(before)
   await ui.unmount()
 })

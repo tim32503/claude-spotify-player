@@ -9,6 +9,8 @@ type Local = {
   held: { at: number; from: number } | null
 }
 
+const TICK_MS = 1000
+
 const REST: Local = { isOver: false, isDragging: false, held: null }
 
 const clock = (seconds: number) =>
@@ -17,6 +19,14 @@ const clock = (seconds: number) =>
 export default function Slider(props: SliderProps, surface: ClientSurface<Local>) {
   const { Box, Text } = surface.elements
   const now = surface.state ?? REST
+
+  // A song's slider asks where the song is, so the pane need not be redrawn.
+  if (surface.state === undefined && props.hasTimes) {
+    surface.setState(REST)
+    surface.every(TICK_MS, () => {
+      if (!surface.state?.isDragging) surface.post({ isThin: props.isThin })
+    })
+  }
 
   surface.onPointer(event => {
     const last = surface.state ?? REST
@@ -33,7 +43,7 @@ export default function Slider(props: SliderProps, surface: ClientSurface<Local>
     }
     if (event.type === 'up' && last.isDragging) {
       surface.setState({ ...last, isDragging: false, held: { at, from: props.value } })
-      surface.post({ value: Math.round(at * props.max) })
+      surface.post({ value: Math.round(at * props.max), isThin: props.isThin })
     }
   })
 
