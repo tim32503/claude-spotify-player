@@ -1,0 +1,12 @@
+{
+  "name": "claude-spotify-player",
+  "owner": {
+    "name": "兩盒"
+  },
+  "plugins": [
+    {
+      "name": "spotify-player",
+      "source": "./"
+    }
+  ]
+}
