@@ -6,6 +6,9 @@ export const GREEN = '#1db954'
 const icon = (size: number, body: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24">${body}</svg>`
 
+/** The side an icon was drawn for, in pixels. */
+export const sizeOf = (source: string) => Number(/width="(\d+)"/.exec(source)?.[1] ?? 20)
+
 const stroked = (color: string, paths: string) =>
   icon(20, `<g fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</g>`)
 
@@ -26,6 +29,8 @@ export const microphone = (isOn: boolean) =>
   stroked(isOn ? GREEN : INK, '<g transform="rotate(45 12 12)"><circle cx="12" cy="4.800" r="4.300"/><path d="M8.200 7.200h7.600"/><path d="M9.300 11l1.200 9.800a1 1 0 0 0 1 .9h1a1 1 0 0 0 1-.9l1.200-9.800z"/></g>')
 export const magnifier = (isOn: boolean) =>
   stroked(isOn ? GREEN : INK, '<circle cx="10.500" cy="10.500" r="6.500"/><path d="M15.500 15.500L21 21"/>')
+export const pin = (isPinned: boolean) =>
+  icon(18, `<g transform="rotate(45 12 12)" fill="none" stroke="${isPinned ? GREEN : INK}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15.500V22"/><path d="M8.500 2.500h7M9.500 2.500v6.300L6 13v2.500h12V13l-3.500-4.200V2.500" fill="${isPinned ? GREEN : 'none'}"/></g>`)
 export const heart = (isLiked: boolean) =>
   icon(20, `<path d="M12 20.300C7 16.300 3 13 3 8.900A4.700 4.700 0 0 1 7.700 4.200c1.700 0 3.300.9 4.300 2.400 1-1.500 2.600-2.400 4.300-2.400A4.700 4.700 0 0 1 21 8.900c0 4.100-4 7.400-9 11.400z" fill="${isLiked ? GREEN : 'none'}" stroke="${isLiked ? GREEN : INK}" stroke-width="2" stroke-linejoin="round"/>`)
 export const playlist = (isOn: boolean) =>

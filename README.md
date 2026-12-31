@@ -11,6 +11,7 @@ A Claude Code mod that puts Spotify controls, synced lyrics, playlists, search a
 | 播放／暫停、上下首、隨機、循環、音量、拖曳進度條 | 不用 |
 | 同步歌詞，點一句就跳到那裡 | 不用 |
 | 貼上歌單、專輯或歌手連結，存起來隨時播放 | 不用 |
+| 把常用歌單釘選在最前面 | 不用 |
 | 列出帳號裡的所有歌單 | 要 |
 | 搜尋歌曲、專輯和歌單 | 要 |
 | 按讚、單曲循環 | 要 |

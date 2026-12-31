@@ -346,6 +346,19 @@ test('signs in, lists playlists, and cycles to repeat one', async ($, on) => {
   await time.settle()
   expect(seen.calls.some(call => call.includes('PUT') && call.includes('state=track'))).toBe(true)
 
+  // Pinned last of ten, it moves into the first six.
+  await ui.press({ key: 'whole' })
+  expect(await ui.find({ key: 'play-spotify:playlist:abcdefghij9' })).toBeUndefined()
+  await ui.press({ key: 'manage' })
+  await ui.press({ key: 'pin-spotify:playlist:abcdefghij9' })
+  await ui.press({ key: 'manage' })
+  expect(await ui.find({ key: 'play-spotify:playlist:abcdefghij9' })).toBeDefined()
+  expect(await ui.find({ key: 'play-spotify:playlist:abcdefghij5' })).toBeUndefined()
+  await ui.press({ key: 'manage' })
+  await ui.press({ key: 'pin-spotify:playlist:abcdefghij9' })
+  await ui.press({ key: 'manage' })
+  expect(await ui.find({ key: 'play-spotify:playlist:abcdefghij9' })).toBeUndefined()
+
   await ui.press({ key: 'manage' })
   await ui.press({ key: 'sign-out' })
   await time.settle()

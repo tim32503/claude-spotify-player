@@ -3,9 +3,9 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Account, Cover, Like, Lyrics, PlayerView, Playlist, RepeatMode, Search, SearchHit, SliderProps, Track } from '../types'
 import { callApi, isSetUp, isSignedIn, REDIRECT, setUp, signIn, signOut } from './auth'
-import { GREEN, heart, LOUDER, magnifier, microphone, NEXT, PAUSE, PLAY, playlist, PREVIOUS, QUIETER, repeat, REPEAT_ONE, shuffle } from './icons'
+import { GREEN, heart, LOUDER, magnifier, microphone, NEXT, PAUSE, pin, PLAY, playlist, PREVIOUS, QUIETER, repeat, REPEAT_ONE, shuffle, sizeOf } from './icons'
 import { exactUrl, lineAt, pick, searchUrl, trackKey } from './lyrics'
-import { asPlaylists, nameUrl, readLink } from './playlists'
+import { asPins, asPlaylists, nameUrl, pinnedFirst, readLink } from './playlists'
 import { readHits, searchPath } from './search'
 
 const PANE = 'spotify'
@@ -38,6 +38,7 @@ const activeLine = atom({ plugin: 'spotify-player', key: 'activeLine' } as const
 const isLyricsOn = atom({ plugin: 'spotify-player', key: 'isLyricsOn' } as const, false)
 const isLyricsWhole = atom({ plugin: 'spotify-player', key: 'isLyricsWhole' } as const, false)
 const playlists = atom({ plugin: 'spotify-player', key: 'playlists' } as const, [] as Playlist[])
+const pins = atom({ plugin: 'spotify-player', key: 'pins' } as const, [] as string[])
 const isPickerOn = atom({ plugin: 'spotify-player', key: 'isPickerOn' } as const, false)
 const account = atom({ plugin: 'spotify-player', key: 'account' } as const, { status: 'out', problem: '' } as Account)
 const hasClientId = atom({ plugin: 'spotify-player', key: 'hasClientId' } as const, true)
@@ -412,9 +413,23 @@ const changePlaylists = async ($: EngineInterface, change: (list: Playlist[]) =>
   await update($, playlists, () => list)
 }
 
-const showPicker = async ($: EngineInterface, isOn: boolean) => {
+const togglePin = async ($: EngineInterface, uri: string) => {
+  const held = asPins(await $.store.get('pins'))
+  const next = held.includes(uri) ? held.filter(one => one !== uri) : [...held, uri]
+  await $.store.set('pins', next)
+  await update($, pins, () => next)
+}
+
+// Another session may have changed them since this one looked.
+const loadSaved = async ($: EngineInterface) => {
   const list = asPlaylists(await $.store.get('playlists'))
+  const held = asPins(await $.store.get('pins'))
   await update($, playlists, () => list)
+  await update($, pins, () => held)
+}
+
+const showPicker = async ($: EngineInterface, isOn: boolean) => {
+  await loadSaved($)
   await update($, isPickerOn, () => isOn)
   if (isOn) await update($, isSearchOn, () => false)
   if (isOn && (await read($, account)).status === 'in') void loadLibrary($)
@@ -447,8 +462,7 @@ export const register: Register = on => {
     void $.ui.open({ id: PANE, title: TITLE })
     const wasOn = (await $.store.get('isLyricsOn')) === true
     await update($, isLyricsOn, () => wasOn)
-    const list = asPlaylists(await $.store.get('playlists'))
-    await update($, playlists, () => list)
+    await loadSaved($)
     // A sign-in under way ended with the code that was waiting for it.
     const isReady = await isSetUp($)
     await update($, hasClientId, () => isReady)
@@ -495,6 +509,7 @@ export const register: Register = on => {
     const words = await read($, lyrics)
     const line = await read($, activeLine)
     const saved = await read($, playlists)
+    const pinned = await read($, pins)
     const isPicking = await read($, isPickerOn)
     const me = await read($, account)
     const mine = await read($, library)
@@ -511,8 +526,25 @@ export const register: Register = on => {
     const Input = 'Input' in ui ? ui.Input : null
 
     // One list: a playlist added by hand that the account also has shows once.
-    const listed = [...mine, ...saved.filter(one => !mine.some(other => other.uri === one.uri))]
-    const shown = isWhole ? listed : listed.slice(0, LIBRARY_GLANCE)
+    const control = (key: string, label: string, source: string, command: () => Promise<unknown>) =>
+      Svg === null ? (
+        <Button key={key} label={label} onPress={command} />
+      ) : (
+        // A size of its own, or a long name beside it squeezes the icon.
+        <Box flexShrink={0}>
+          <Button key={key} label={label} plain onPress={command}>
+            <Svg source={source} alt={label} width={sizeOf(source)} height={sizeOf(source)} />
+          </Button>
+        </Box>
+      )
+
+    const listed = pinnedFirst(
+      [...mine, ...saved.filter(one => !mine.some(other => other.uri === one.uri))],
+      pinned,
+    )
+    // Every pinned playlist shows, however many there are.
+    const glance = Math.max(LIBRARY_GLANCE, listed.filter(one => pinned.includes(one.uri)).length)
+    const shown = isWhole ? listed : listed.slice(0, glance)
     const rowWidth = Math.max(10, e.props.bodyColumns - 2)
 
     const row = (one: Playlist) => {
@@ -607,18 +639,26 @@ export const register: Register = on => {
             onSubmit={text => void addPlaylist($, text)}
           />
         )}
-        {saved.map(one => (
+        {listed.map(one => (
           <Box key={`saved-${one.uri}`} justifyContent="space-between" alignItems="center" gap="sm">
             <Box flexGrow={1} flexShrink={1} minWidth={0}>
               <Text wrap="truncate-end">{one.name}</Text>
             </Box>
-            <Button
-              key={`remove-${one.uri}`}
-              label="移除"
-              plain
-              dimColor
-              onPress={() => changePlaylists($, list => list.filter(other => other.uri !== one.uri))}
-            />
+            {saved.some(other => other.uri === one.uri) && (
+              <Button
+                key={`remove-${one.uri}`}
+                label="移除"
+                plain
+                dimColor
+                onPress={() => changePlaylists($, list => list.filter(other => other.uri !== one.uri))}
+              />
+            )}
+            {control(
+              `pin-${one.uri}`,
+              pinned.includes(one.uri) ? '取消釘選' : '釘選',
+              pin(pinned.includes(one.uri)),
+              () => togglePin($, one.uri),
+            )}
           </Box>
         ))}
         {me.status === 'in' && (
@@ -684,7 +724,7 @@ export const register: Register = on => {
           <Box flexDirection="column" gap="sm">
             {me.status !== 'in' && signInPart}
             {shown.map(row)}
-            {listed.length > LIBRARY_GLANCE && (
+            {listed.length > glance && (
               <Box>
                 <Button
                   key="whole"
@@ -756,15 +796,6 @@ export const register: Register = on => {
 
     const percent = (value: number, max: number) =>
       `${Math.min(100, Math.max(0, Math.round((value / Math.max(1, max)) * 100)))}%`
-
-    const control = (key: string, label: string, source: string, command: () => Promise<unknown>) =>
-      Svg === null ? (
-        <Button key={key} label={label} onPress={command} />
-      ) : (
-        <Button key={key} label={label} plain onPress={command}>
-          <Svg source={source} alt={label} />
-        </Button>
-      )
 
     const slider = (value: number, max: number, color: string, hasTimes: boolean): SliderProps => ({
       value,

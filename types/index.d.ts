@@ -71,6 +71,7 @@ declare module 'claude-code' {
       isLyricsOn: boolean
       isLyricsWhole: boolean
       playlists: Playlist[]
+      pins: string[]
       isPickerOn: boolean
       account: Account
       hasClientId: boolean
