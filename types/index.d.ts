@@ -41,6 +41,24 @@ export type RepeatMode = 'off' | 'context' | 'track'
 
 export type Account = { status: 'out' | 'waiting' | 'in'; problem: string }
 
+/** `key` counts semitones up from C. */
+export type Tempo = { bpm: number; key: number; isMajor: boolean }
+
+export type DjSong = { uri: string; name: string; by: string; tempo: Tempo | null }
+
+/** What the next song is matched on first. */
+export type DjOrder = 'bpm' | 'key'
+
+export type Dj = {
+  status: 'off' | 'loading' | 'on'
+  problem: string
+  /** The name of the playlist the songs come from. */
+  from: string
+  songs: DjSong[]
+  /** Songs left out for want of data. */
+  skipped: number
+}
+
 export type SliderProps = {
   value: number
   max: number
@@ -88,6 +106,9 @@ declare module 'claude-code' {
       isSearchOn: boolean
       like: Like
       repeatMode: RepeatMode | null
+      isDjOn: boolean
+      dj: Shaped<Dj>
+      djOrder: DjOrder
     }
   }
 }

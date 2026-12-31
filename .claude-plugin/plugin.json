@@ -1,7 +1,7 @@
 {
   "name": "spotify-player",
-  "version": "1.1.1",
-  "description": "Control the Spotify app from a pane beside the chat: playback, synced lyrics, playlists, search and likes (macOS)",
+  "version": "1.2.0",
+  "description": "Control the Spotify app from a pane beside the chat: playback, synced lyrics, playlists, search, likes and a DJ mode that matches tempo and key (macOS)",
   "types": "./types/index.d.ts",
   "author": {
     "name": "兩盒"

@@ -20,6 +20,7 @@ A Claude Code mod that puts Spotify controls, synced lyrics, playlists, search a
 | 列出帳號裡的所有歌單 | 要 |
 | 搜尋歌曲、專輯和歌單 | 要 |
 | 按讚、單曲循環 | 要 |
+| DJ 模式：把 BPM 和調性相近的歌接在一起播 | 要 |
 
 ## 需求
 
@@ -50,11 +51,30 @@ claude plugin install spotify-player --marketplace tim32503/claude-spotify-playe
 
 Spotify 的登入最長 180 天，到期後面板會請你重新登入。
 
+## DJ 模式
+
+按唱片圖示，選一張歌單，就會從現在這首開始，把歌單裡 BPM 和調性相近的歌排在一起播。
+
+- **BPM 優先**：下一首的速度盡量差在 8% 以內，再挑調性最合的。一半和兩倍的速度算相同。
+- **調性優先**：先挑調性相容的（依 Camelot wheel），再挑速度最近的。
+- 沒有完全符合的歌時會挑最接近的，不會中斷。
+- 每次最多讀歌單的前 500 首，排出 100 首。查不到 BPM 或調性的歌會略過。
+- 只能用你自己建立或共同編輯的歌單，這是 Spotify 的限制。
+- 開始時會關掉隨機播放和單曲循環。播放其他歌就會結束 DJ 模式。
+- 歌曲是一首接一首播，不會重疊混音。
+
+想先知道你的歌查不查得到資料，可以在 Spotify 桌面版選取歌曲、按 Cmd+C，再執行（需要 Node.js 18 以上）：
+
+```bash
+pbpaste | node scripts/reccobeats-check.mjs
+```
+
 ## 資料會傳到哪裡
 
 - **播放控制**：用 AppleScript 直接控制這台 Mac 上的 Spotify。
 - **封面和歌單名稱**：向 Spotify 的伺服器取得。
 - **歌詞**：打開歌詞時，歌名、歌手、專輯和長度會傳給 [LRCLIB](https://lrclib.net) 查詢；關著就不會傳。
+- **BPM 和調性**：使用 DJ 模式時，歌單裡的歌曲和現在這首的 Spotify ID 會傳給 [ReccoBeats](https://reccobeats.com) 查詢，結果存在這台電腦；不用就不會傳。
 - **登入憑證**：存在 macOS 鑰匙圈的 `claude-spotify-player`，按「登出」就會刪除。
 
 ## 開發
@@ -66,6 +86,6 @@ claude plugin test .
 
 ## 聲明
 
-這是個人作品，與 Spotify AB、LRCLIB 或 Anthropic 沒有從屬或合作關係。Spotify 是 Spotify AB 的商標。
+這是個人作品，與 Spotify AB、LRCLIB、ReccoBeats 或 Anthropic 沒有從屬或合作關係。Spotify 是 Spotify AB 的商標。
 
 [MIT](LICENSE)
