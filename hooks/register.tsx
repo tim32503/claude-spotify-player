@@ -1,12 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Account, Cover, Like, LinesProps, LyricLine, Lyrics, PlayerView, Playlist, RepeatMode, Search, SearchHit, SliderProps, Track } from '../types'
+import type { Account, Cover, Dj, DjOrder, DjSong, Like, LinesProps, LyricLine, Lyrics, PlayerView, Playlist, RepeatMode, Search, SearchHit, SliderProps, Track } from '../types'
 import { callApi, isSetUp, isSignedIn, REDIRECT, setUp, signIn, signOut } from './auth'
-import { GREEN, heart, LOUDER, magnifier, microphone, NEXT, PAUSE, pin, PLAY, playlist, PREVIOUS, QUIETER, repeat, REPEAT_ONE, shuffle, sizeOf, TRASH } from './icons'
+import { mix, placeIn, readSongs, songId, songsPath, tempoLabel, unique } from './dj'
+import { GREEN, heart, LOUDER, magnifier, microphone, NEXT, PAUSE, pin, PLAY, playlist, PREVIOUS, QUIETER, record, repeat, REPEAT_ONE, shuffle, sizeOf, TRASH } from './icons'
 import { exactUrl, lineAt, pick, searchUrl, trackKey } from './lyrics'
 import { asPins, asPlaylists, nameUrl, pinnedFirst, readLink } from './playlists'
 import { readHits, searchPath } from './search'
+import { loadTempos } from './tempo'
 
 const PANE = 'spotify'
 const TITLE = 'Spotify'
@@ -15,6 +17,9 @@ const LINE_MS = 300
 const REPEAT_MS = 30_000
 const LIBRARY_GLANCE = 6
 const LIBRARY_MAX = 500
+const DJ_READ_MAX = 500
+const DJ_MAX = 100
+const DJ_GLANCE = 5
 const LINES_BEFORE = 2
 const LINES_AFTER = 5
 const PLAIN_GLANCE = 6
@@ -57,6 +62,10 @@ const NO_SEARCH: Search = { words: '', status: 'none', hits: [] }
 const search = atom({ plugin: 'spotify-player', key: 'search' } as const, NO_SEARCH)
 const isSearchOn = atom({ plugin: 'spotify-player', key: 'isSearchOn' } as const, false)
 const like = atom({ plugin: 'spotify-player', key: 'like' } as const, { uri: '', isLiked: null } as Like)
+const NO_DJ: Dj = { status: 'off', problem: '', from: '', songs: [], skipped: 0 }
+const isDjOn = atom({ plugin: 'spotify-player', key: 'isDjOn' } as const, false)
+const dj = atom({ plugin: 'spotify-player', key: 'dj' } as const, NO_DJ, { shape: 'dj-1' })
+const djOrder = atom({ plugin: 'spotify-player', key: 'djOrder' } as const, 'bpm' as DjOrder)
 // Spotify's scripting knows on and off alone; the mode comes from the Web API.
 const repeatMode = atom({ plugin: 'spotify-player', key: 'repeatMode' } as const, null as RepeatMode | null)
 
@@ -142,6 +151,7 @@ let lyricsKey = ''
 let repeatReadAt = 0
 let searchCount = 0
 let likeUri = ''
+let djCount = 0
 
 /** Where the song is now, in milliseconds, reckoned from the last poll. */
 const playhead = async ($: EngineInterface) =>
@@ -308,6 +318,7 @@ const saveClientId = async ($: EngineInterface, text: string) => {
 const startSignIn = async ($: EngineInterface) => {
   if (!(await isSetUp($))) {
     await update($, isSearchOn, () => false)
+    await update($, isDjOn, () => false)
     await update($, isPickerOn, () => true)
     $.ui.toast('請先在「我的歌單」完成 Spotify 設定')
     return
@@ -331,6 +342,13 @@ const endSignIn = async ($: EngineInterface) => {
   await signOut($)
   await update($, library, () => [])
   await setAccount($, 'out')
+}
+
+// Playing anything else, here or in Spotify, ends the mix.
+const followDj = async ($: EngineInterface, track: Track) => {
+  const now = await read($, dj)
+  if (now.status !== 'on' || track.name === '' || placeIn(now.songs, track.uri, track.name) !== -1) return
+  await update($, dj, () => NO_DJ)
 }
 
 const refresh = async ($: EngineInterface) => {
@@ -361,6 +379,7 @@ const refresh = async ($: EngineInterface) => {
     void loadCover($, next.track.artUrl)
     void loadLyrics($, next.track)
     void readLike($, next.track.uri)
+    await followDj($, next.track)
     await followLine($)
   }
 }
@@ -390,6 +409,125 @@ const act = async ($: EngineInterface, command: string) => {
 const showSearch = async ($: EngineInterface, isOn: boolean) => {
   await update($, isSearchOn, () => isOn)
   if (isOn) await update($, isPickerOn, () => false)
+  if (isOn) await update($, isDjOn, () => false)
+}
+
+const showDj = async ($: EngineInterface, isOn: boolean) => {
+  await update($, isDjOn, () => isOn)
+  if (!isOn) return
+  await update($, isSearchOn, () => false)
+  await update($, isPickerOn, () => false)
+  if ((await read($, account)).status === 'in' && (await read($, library)).length === 0) void loadLibrary($)
+}
+
+/** Hands Spotify the whole mix at once, so it plays on with the pane closed. */
+const playMix = async ($: EngineInterface, songs: readonly DjSong[], ms: number) => {
+  // One song on repeat would never reach the next.
+  if ((await read($, repeatMode)) === 'track') await callApi($, 'PUT', '/me/player/repeat?state=off')
+  await $.process.run(['/usr/bin/osascript', '-e', tellSpotify('set shuffling to false')])
+  const answer = await callApi($, 'PUT', '/me/player/play', {
+    uris: songs.map(song => song.uri),
+    position_ms: Math.max(0, Math.round(ms)),
+  })
+  if (answer === null) {
+    await setAccount($, 'out', EXPIRED)
+    throw new Error(EXPIRED)
+  }
+  if (answer.status === 404) throw new Error('Spotify 找不到播放中的裝置，請先播放一首歌再試')
+  if (answer.status === 403) throw new Error('Spotify 不允許這個操作，請確認帳號是 Premium')
+  if (!answer.ok) throw new Error(`Spotify 沒有開始播放（回應 ${answer.status}）`)
+  repeatReadAt = 0
+  await update($, playing, () => '')
+}
+
+const readPlaylist = async ($: EngineInterface, uri: string) => {
+  const songs: DjSong[] = []
+  for (let offset = 0; offset < DJ_READ_MAX; offset += 50) {
+    const answer = await callApi($, 'GET', songsPath(uri, offset))
+    if (answer === null) {
+      await setAccount($, 'out', EXPIRED)
+      throw new Error(EXPIRED)
+    }
+    if (answer.status === 403 || answer.status === 404) {
+      throw new Error('讀不到這張歌單的歌曲。Spotify 只開放你自己建立或共同編輯的歌單')
+    }
+    if (!answer.ok) throw new Error(`歌單載入失敗（Spotify 回應 ${answer.status}）`)
+    const page = readSongs(answer.text)
+    songs.push(...page.songs)
+    if (!page.hasMore) break
+  }
+
+  return songs
+}
+
+const startDj = async ($: EngineInterface, from: Playlist) => {
+  // Backing out, or a second pick, drops what this one was working out.
+  djCount += 1
+  const mine = djCount
+  await update($, dj, () => ({ ...NO_DJ, status: 'loading', from: from.name }) as Dj)
+  try {
+    const listed = await readPlaylist($, from.uri)
+    const heard = await read($, view)
+    const ids = [...listed.map(song => songId(song.uri)), heard.kind === 'track' ? songId(heard.track.uri) : '']
+    const tempos = await loadTempos($, ids.filter(id => id !== ''))
+    if (mine !== djCount) return
+
+    // The song may have changed while that loaded.
+    await refresh($)
+    const now = await read($, view)
+    const start =
+      now.kind === 'track' && songId(now.track.uri) !== ''
+        ? {
+            uri: now.track.uri,
+            name: now.track.name,
+            by: now.track.artist,
+            tempo: tempos.get(songId(now.track.uri)) ?? null,
+          }
+        : null
+    const others = unique(listed, start).map(song => ({ ...song, tempo: tempos.get(songId(song.uri)) ?? null }))
+    const mixed = mix(start?.tempo ?? null, others, await read($, djOrder), DJ_MAX - 1)
+    if (mixed.length === 0) throw new Error('這張歌單沒有其他查得到 BPM 和調性的歌')
+
+    const songs = start === null ? mixed : [start, ...mixed]
+    await playMix($, songs, start === null ? 0 : await playhead($))
+    if (mine !== djCount) return
+    await update($, dj, () => ({
+      status: 'on',
+      problem: '',
+      from: from.name,
+      songs,
+      skipped: others.filter(song => song.tempo === null).length,
+    }) as Dj)
+  } catch (error) {
+    if (mine !== djCount) return
+    const problem = error instanceof Error ? error.message : 'DJ 模式無法開始'
+    await update($, dj, () => ({ ...NO_DJ, problem }))
+  }
+}
+
+/** Back to choosing a playlist; what plays now plays on. */
+const leaveDj = async ($: EngineInterface) => {
+  djCount += 1
+  await update($, dj, () => NO_DJ)
+}
+
+const setDjOrder = async ($: EngineInterface, order: DjOrder) => {
+  await update($, djOrder, () => order)
+  await $.store.set('djOrder', order)
+  await refresh($)
+  const [now, held] = [await read($, view), await read($, dj)]
+  if (held.status !== 'on' || now.kind !== 'track') return
+  const at = placeIn(held.songs, now.track.uri, now.track.name)
+  const current = held.songs[at]
+  if (current === undefined) return
+
+  const songs = [current, ...mix(current.tempo, held.songs.slice(at + 1), order, DJ_MAX)]
+  try {
+    await playMix($, songs, await playhead($))
+    await update($, dj, () => ({ ...held, songs }))
+  } catch (error) {
+    $.ui.toast(error instanceof Error ? error.message : '沒有重新排序成功')
+  }
 }
 
 const runSearch = async ($: EngineInterface, text: string) => {
@@ -466,6 +604,7 @@ const showPicker = async ($: EngineInterface, isOn: boolean) => {
   await loadSaved($)
   await update($, isPickerOn, () => isOn)
   if (isOn) await update($, isSearchOn, () => false)
+  if (isOn) await update($, isDjOn, () => false)
   if (isOn && (await read($, account)).status === 'in') void loadLibrary($)
 }
 
@@ -497,6 +636,8 @@ export const register: Register = on => {
     const wasOn = (await $.store.get('isLyricsOn')) === true
     await update($, isLyricsOn, () => wasOn)
     await loadSaved($)
+    const order = (await $.store.get('djOrder')) === 'key' ? 'key' : 'bpm'
+    await update($, djOrder, () => order)
     // A sign-in under way ended with the code that was waiting for it.
     const isReady = await isSetUp($)
     await update($, hasClientId, () => isReady)
@@ -572,6 +713,9 @@ export const register: Register = on => {
     const heard = await read($, like)
     const isRegistered = await read($, hasClientId)
     const isWholeSong = await read($, isLyricsWhole)
+    const isMixing = await read($, isDjOn)
+    const mixed = await read($, dj)
+    const order = await read($, djOrder)
     const Client = 'Client' in ui ? ui.Client : null
     const Input = 'Input' in ui ? ui.Input : null
 
@@ -792,6 +936,102 @@ export const register: Register = on => {
       </Box>
     )
 
+    const mixable = listed.filter(one => one.uri.startsWith('spotify:playlist:'))
+    const mixGlance = isWhole ? mixable : mixable.slice(0, glance)
+    const at = now.kind === 'track' ? placeIn(mixed.songs, now.track.uri, now.track.name) : -1
+
+    const orderButton = (value: DjOrder, label: string) => (
+      <Button
+        key={`dj-by-${value}`}
+        label={order === value ? `✓ ${label}` : label}
+        onPress={() => (order === value ? undefined : setDjOrder($, value))}
+      />
+    )
+
+    const djPart = (
+      <Box flexDirection="column" gap="md">
+        <Box justifyContent="space-between" alignItems="center">
+          <Text weight="semibold">DJ 模式</Text>
+          {mixed.status !== 'off' && (
+            <Button
+              key="dj-leave"
+              label={mixed.status === 'on' ? '換歌單' : '取消'}
+              plain
+              dimColor
+              onPress={() => leaveDj($)}
+            />
+          )}
+        </Box>
+        {me.status !== 'in' ? (
+          signInPart
+        ) : (
+          <Box flexDirection="column" gap="md">
+            {mixed.status !== 'loading' && (
+              <Box gap="sm" flexWrap="wrap">
+                {orderButton('bpm', 'BPM 優先')}
+                {orderButton('key', '調性優先')}
+              </Box>
+            )}
+            {mixed.problem !== '' && <Text size="footnote" color="error">{mixed.problem}</Text>}
+            {mixed.status === 'loading' && <Text dimColor>{`正在分析「${mixed.from}」…`}</Text>}
+            {mixed.status === 'off' && (
+              <Box flexDirection="column" gap="sm">
+                <Text size="footnote" dimColor>
+                  選一張歌單，從現在這首開始，把 BPM 和調性相近的歌接在一起播。
+                </Text>
+                {mixable.length === 0 && <Text dimColor>還沒有歌單。</Text>}
+                {mixGlance.map(one => (
+                  <Box key={`dj-row-${one.uri}`}>
+                    <Button key={`dj-${one.uri}`} label={one.name || ' '} plain onPress={() => void startDj($, one)}>
+                      {Svg === null ? (
+                        <Text wrap="truncate-end">{one.name || ' '}</Text>
+                      ) : (
+                        <Box width={rowWidth}>
+                          <Text wrap="truncate-end" hover={{ color: GREEN }}>{one.name || ' '}</Text>
+                        </Box>
+                      )}
+                    </Button>
+                  </Box>
+                ))}
+                {mixable.length > glance && (
+                  <Box>
+                    <Button
+                      key="dj-whole"
+                      label={isWhole ? '收合' : `顯示全部 ${mixable.length} 個`}
+                      plain
+                      dimColor
+                      onPress={() => update($, isLibraryWhole, () => !isWhole)}
+                    />
+                  </Box>
+                )}
+              </Box>
+            )}
+            {mixed.status === 'on' && (
+              <Box flexDirection="column" gap="sm">
+                <Text size="footnote" dimColor>
+                  {`「${mixed.from}」${mixed.skipped > 0 ? `・略過 ${mixed.skipped} 首沒有資料的歌` : ''}`}
+                </Text>
+                {mixed.songs[at] !== undefined && (
+                  <Text color={GREEN}>
+                    {`現在：${mixed.songs[at].tempo === null ? '這首沒有資料' : tempoLabel(mixed.songs[at].tempo)}`}
+                  </Text>
+                )}
+                <Text size="footnote" dimColor>
+                  {at + 1 < mixed.songs.length ? `接下來（還有 ${mixed.songs.length - at - 1} 首）` : '這是最後一首'}
+                </Text>
+                {mixed.songs.slice(at + 1, at + 1 + DJ_GLANCE).map(song => (
+                  <Box key={`dj-song-${song.uri}`} flexDirection="column">
+                    <Text wrap="truncate-end">{song.name || ' '}</Text>
+                    {song.tempo !== null && <Text size="footnote" dimColor tabular>{tempoLabel(song.tempo)}</Text>}
+                  </Box>
+                ))}
+              </Box>
+            )}
+          </Box>
+        )}
+      </Box>
+    )
+
     if (now.kind === 'loading') return <Text dimColor>正在連線 Spotify…</Text>
 
     if (now.kind === 'error') {
@@ -956,6 +1196,7 @@ export const register: Register = on => {
           </Box>
           <Box alignItems="center" gap="md" flexShrink={0}>
             {control('lyrics', isOn ? '隱藏歌詞' : '顯示歌詞', microphone(isOn), () => setLyrics($, !isOn))}
+            {control('dj', isMixing ? '收起 DJ' : 'DJ 模式', record(isMixing || mixed.status === 'on'), () => showDj($, !isMixing))}
             {control('search-toggle', isSearching ? '收起搜尋' : '搜尋', magnifier(isSearching), () => showSearch($, !isSearching))}
             {control('picker', isPicking ? '隱藏歌單' : '選歌單', playlist(isPicking), () => showPicker($, !isPicking))}
           </Box>
@@ -1018,6 +1259,7 @@ export const register: Register = on => {
           </Box>
         )}
 
+        {isMixing && djPart}
         {isSearching && searchPart}
         {isPicking && picker}
       </Box>
