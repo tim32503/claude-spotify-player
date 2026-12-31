@@ -4,6 +4,11 @@
 
 A Claude Code mod that puts Spotify controls, synced lyrics, playlists, search and likes in a pane beside the chat. macOS only; the interface is in Traditional Chinese.
 
+<p align="center">
+  <img src="docs/screenshot.png" width="280" alt="Spotify 面板：歌曲資訊、進度條、播放控制、歌詞和歌單">
+</p>
+<p align="center"><sub>專輯封面和歌詞因版權已模糊處理，實際使用時會正常顯示。</sub></p>
+
 ## 功能
 
 | 功能 | 需要登入 Spotify |
