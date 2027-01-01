@@ -53,7 +53,7 @@ export type Cover = { url: string; png: string } | null
 
 declare module 'claude-code' {
   interface PluginState {
-    'spotify-player': {
+    sidetrack: {
       view: Shaped<PlayerView>
       cover: Shaped<Cover>
       position: number
@@ -62,6 +62,8 @@ declare module 'claude-code' {
       isPickerOn: boolean
       account: Account
       hasClientId: boolean
+      isAgreed: boolean
+      isErasing: boolean
       library: Playlist[]
       isLibraryWhole: boolean
       isManagerOn: boolean

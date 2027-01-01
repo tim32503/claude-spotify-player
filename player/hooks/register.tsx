@@ -2,50 +2,55 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Account, Cover, Like, PlayerView, Playlist, RepeatMode, Search, SearchHit, SliderProps } from '../types'
-import { callApi, isSetUp, isSignedIn, REDIRECT, setUp, signIn, signOut } from './auth'
-import { GREEN, heart, LOUDER, magnifier, NEXT, PAUSE, pin, PLAY, playlist, PREVIOUS, QUIETER, repeat, REPEAT_ONE, shuffle, sizeOf, TRASH } from './icons'
+import { agree, callApi, hasAgreed, isSetUp, isSignedIn, REDIRECT, setUp, signIn, signOut } from './auth'
+import { likeIcon, LOGO, LOGO_HEIGHT, LOGO_WIDTH } from './brand'
+import { ACCENT, INK, LOUDER, magnifier, NEXT, PAUSE, pin, PLAY, playlist, PREVIOUS, QUIETER, repeat, REPEAT_ONE, shuffle, sizeOf, TRASH } from './icons'
 import { asPins, asPlaylists, nameUrl, pinnedFirst, readLink } from './playlists'
 import { readHits, searchPath } from './search'
 
-const PANE = 'spotify'
-const TITLE = 'Spotify'
+const PANE = 'sidetrack'
+const TITLE = 'Sidetrack'
+const DOCS = 'https://github.com/tim32503/sidetrack/blob/main'
+const COVER_COLUMNS = 12
 const POLL_MS = 2000
 const REPEAT_MS = 30_000
 const LIBRARY_GLANCE = 6
 const LIBRARY_MAX = 500
-// What earlier versions stored for lyrics and DJ mode, song IDs among it.
-const RETIRED = ['isLyricsOn', 'djOrder', 'tempos'] as const
+// Everything the mod keeps between sessions, but for the sign-in itself.
+const STORED = ['agreedTo', 'clientId', 'playlists', 'pins'] as const
 // The play button is 40 pixels, two rows of the desktop's 20.
 const TRANSPORT_ROWS = 2
 
 const view = atom(
-  { plugin: 'spotify-player', key: 'view' } as const,
+  { plugin: 'sidetrack', key: 'view' } as const,
   { kind: 'loading' } as PlayerView,
   { shape: 'view-4' },
 )
 const cover = atom(
-  { plugin: 'spotify-player', key: 'cover' } as const,
+  { plugin: 'sidetrack', key: 'cover' } as const,
   null as Cover,
   { shape: 'cover-1' },
 )
 // Read while drawing only where nothing draws itself: a pane redrawn on a timer
 // puts the focus back on the last button pressed, and scrolls up to it.
-const position = atom({ plugin: 'spotify-player', key: 'position' } as const, 0)
-const playlists = atom({ plugin: 'spotify-player', key: 'playlists' } as const, [] as Playlist[])
-const pins = atom({ plugin: 'spotify-player', key: 'pins' } as const, [] as string[])
-const isPickerOn = atom({ plugin: 'spotify-player', key: 'isPickerOn' } as const, false)
-const account = atom({ plugin: 'spotify-player', key: 'account' } as const, { status: 'out', problem: '' } as Account)
-const hasClientId = atom({ plugin: 'spotify-player', key: 'hasClientId' } as const, true)
-const library = atom({ plugin: 'spotify-player', key: 'library' } as const, [] as Playlist[])
-const isLibraryWhole = atom({ plugin: 'spotify-player', key: 'isLibraryWhole' } as const, false)
-const isManagerOn = atom({ plugin: 'spotify-player', key: 'isManagerOn' } as const, false)
-const playing = atom({ plugin: 'spotify-player', key: 'playing' } as const, '')
+const position = atom({ plugin: 'sidetrack', key: 'position' } as const, 0)
+const playlists = atom({ plugin: 'sidetrack', key: 'playlists' } as const, [] as Playlist[])
+const pins = atom({ plugin: 'sidetrack', key: 'pins' } as const, [] as string[])
+const isPickerOn = atom({ plugin: 'sidetrack', key: 'isPickerOn' } as const, false)
+const account = atom({ plugin: 'sidetrack', key: 'account' } as const, { status: 'out', problem: '' } as Account)
+const hasClientId = atom({ plugin: 'sidetrack', key: 'hasClientId' } as const, true)
+const isAgreed = atom({ plugin: 'sidetrack', key: 'isAgreed' } as const, true)
+const isErasing = atom({ plugin: 'sidetrack', key: 'isErasing' } as const, false)
+const library = atom({ plugin: 'sidetrack', key: 'library' } as const, [] as Playlist[])
+const isLibraryWhole = atom({ plugin: 'sidetrack', key: 'isLibraryWhole' } as const, false)
+const isManagerOn = atom({ plugin: 'sidetrack', key: 'isManagerOn' } as const, false)
+const playing = atom({ plugin: 'sidetrack', key: 'playing' } as const, '')
 const NO_SEARCH: Search = { words: '', status: 'none', hits: [] }
-const search = atom({ plugin: 'spotify-player', key: 'search' } as const, NO_SEARCH)
-const isSearchOn = atom({ plugin: 'spotify-player', key: 'isSearchOn' } as const, false)
-const like = atom({ plugin: 'spotify-player', key: 'like' } as const, { uri: '', isLiked: null } as Like)
+const search = atom({ plugin: 'sidetrack', key: 'search' } as const, NO_SEARCH)
+const isSearchOn = atom({ plugin: 'sidetrack', key: 'isSearchOn' } as const, false)
+const like = atom({ plugin: 'sidetrack', key: 'like' } as const, { uri: '', isLiked: null } as Like)
 // Spotify's scripting knows on and off alone; the mode comes from the Web API.
-const repeatMode = atom({ plugin: 'spotify-player', key: 'repeatMode' } as const, null as RepeatMode | null)
+const repeatMode = atom({ plugin: 'sidetrack', key: 'repeatMode' } as const, null as RepeatMode | null)
 
 // Checking `is running` first keeps a poll from launching Spotify.
 const STATUS = `
@@ -128,6 +133,10 @@ let anchor: { ms: number; at: number; isPlaying: boolean } | null = null
 let repeatReadAt = 0
 let searchCount = 0
 let likeUri = ''
+// Counts erasures: a playlist answer from before one is dropped.
+let erasures = 0
+// Spotify's names for the pasted links, in memory alone.
+const names = new Map<string, string>()
 
 /** Where the song is now, in milliseconds, reckoned from the last poll. */
 const playhead = async ($: EngineInterface) =>
@@ -136,7 +145,7 @@ const playhead = async ($: EngineInterface) =>
 const seekProps = (ms: number, seconds: number, isThin: boolean): SliderProps => ({
   value: Math.min(seconds, Math.floor(ms / 1000)),
   max: seconds,
-  color: GREEN,
+  color: ACCENT,
   hasTimes: true,
   isThin,
 })
@@ -148,15 +157,18 @@ const setAccount = async ($: EngineInterface, status: Account['status'], problem
     await update($, like, () => ({ uri: '', isLiked: null }))
     likeUri = ''
   }
+  if (status === 'out') await update($, library, () => [])
 }
 
 const EXPIRED = '登入已過期，請重新登入'
 
 const loadLibrary = async ($: EngineInterface) => {
+  const before = erasures
   try {
     const found: Playlist[] = []
     for (let offset = 0; offset < LIBRARY_MAX; offset += 50) {
       const answer = await callApi($, 'GET', `/me/playlists?limit=50&offset=${offset}`)
+      if (before !== erasures) return
       if (answer === null) return await setAccount($, 'out', EXPIRED)
       if (!answer.ok) throw new Error(`Spotify 回應 ${answer.status}`)
       const page = JSON.parse(answer.text) as { items?: unknown; next?: string | null }
@@ -166,6 +178,7 @@ const loadLibrary = async ($: EngineInterface) => {
     await update($, library, () => found)
     await setAccount($, 'in')
   } catch (error) {
+    if (before !== erasures) return
     await setAccount($, 'in', `歌單載入失敗：${error instanceof Error ? error.message : '未知錯誤'}`)
   }
 }
@@ -203,7 +216,7 @@ const readLike = async ($: EngineInterface, uri: string) => {
     if (answer === null) return await setAccount($, 'out', EXPIRED)
     if (answer.ok) isLiked = (JSON.parse(answer.text) as unknown[])[0] === true
   } catch {
-    // Unknown: the heart shows empty, and a press says why it cannot save.
+    // Unknown: the "+" shows, and a press says why it cannot save.
   }
   if (likeUri === uri) await update($, like, () => ({ uri, isLiked }))
 }
@@ -225,6 +238,7 @@ const toggleLike = async ($: EngineInterface, uri: string, isLiked: boolean) => 
     return
   }
   if (likeUri === uri) await update($, like, () => ({ uri, isLiked: !isLiked }))
+  $.ui.toast(isLiked ? '已從「按讚的歌曲」移除' : '已加入「按讚的歌曲」')
 }
 
 const saveClientId = async ($: EngineInterface, text: string) => {
@@ -232,15 +246,33 @@ const saveClientId = async ($: EngineInterface, text: string) => {
     $.ui.toast('這不是 Client ID：應該是 32 個英文字母和數字')
     return
   }
-  await update($, hasClientId, () => true)
-  if (!(await isSignedIn($))) return
+  await resume($)
+}
+
+/** Goes on with a sign-in the keychain still holds, once nothing is missing. */
+const resume = async ($: EngineInterface) => {
+  if (!(await loadSetup($)) || !(await isSignedIn($))) return
   await setAccount($, 'in')
   await loadLibrary($)
   await refresh($)
 }
 
+const loadSetup = async ($: EngineInterface) => {
+  const isReady = await isSetUp($)
+  const isFine = await hasAgreed($)
+  await update($, hasClientId, () => isReady)
+  await update($, isAgreed, () => isFine)
+
+  return isReady && isFine
+}
+
+const giveConsent = async ($: EngineInterface) => {
+  await agree($)
+  await resume($)
+}
+
 const startSignIn = async ($: EngineInterface) => {
-  if (!(await isSetUp($))) {
+  if (!(await loadSetup($))) {
     await update($, isSearchOn, () => false)
     await update($, isPickerOn, () => true)
     $.ui.toast('請先在「我的歌單」完成 Spotify 設定')
@@ -249,6 +281,7 @@ const startSignIn = async ($: EngineInterface) => {
   await setAccount($, 'waiting')
   try {
     await signIn($)
+    if (!(await isSignedIn($))) return await setAccount($, 'out')
     await setAccount($, 'in')
     await loadLibrary($)
     await readRepeat($)
@@ -261,10 +294,30 @@ const startSignIn = async ($: EngineInterface) => {
   }
 }
 
-const endSignIn = async ($: EngineInterface) => {
-  await signOut($)
-  await update($, library, () => [])
-  await setAccount($, 'out')
+/** Signs out and deletes all the mod keeps on this machine. */
+const eraseAll = async ($: EngineInterface) => {
+  erasures += 1
+  searchCount += 1
+  await update($, isErasing, () => false)
+  let isClean = true
+  const attempt = async (step: () => Promise<unknown>) => {
+    try {
+      await step()
+    } catch {
+      isClean = false
+    }
+  }
+  // The agreement goes first and the keychain last: see writeTokens.
+  for (const key of STORED) await attempt(() => $.store.delete(key))
+  await attempt(() => signOut($))
+  // Again, for a sign-in that ended while the store was emptied.
+  erasures += 1
+  $.ui.toast(isClean ? '已登出，並刪除這台電腦上的資料' : '資料沒有刪乾淨，請再試一次')
+  names.clear()
+  await update($, search, () => NO_SEARCH)
+  await loadSaved($)
+  await loadSetup($)
+  await setAccount($, (await isSignedIn($)) ? 'in' : 'out')
 }
 
 const refresh = async ($: EngineInterface) => {
@@ -366,10 +419,33 @@ const cycleRepeat = async ($: EngineInterface, now: RepeatMode) => {
 }
 
 // Every session shares the store, so a change starts from what it holds now.
+// Stored are the links and the person's own words for them, not Spotify's names.
 const changePlaylists = async ($: EngineInterface, change: (list: Playlist[]) => Playlist[]) => {
   const list = change(asPlaylists(await $.store.get('playlists')))
   await $.store.set('playlists', list)
-  await update($, playlists, () => list)
+  await update($, playlists, () => list.map(named))
+}
+
+const named = ({ uri, name }: Playlist): Playlist => ({
+  uri,
+  name: name || names.get(uri) || `未命名歌單 ${uri.slice(-4)}`,
+})
+
+const loadNames = async ($: EngineInterface) => {
+  const before = erasures
+  const nameless = asPlaylists(await $.store.get('playlists')).filter(one => one.name === '' && !names.has(one.uri))
+  await Promise.all(
+    nameless.map(async ({ uri }) => {
+      try {
+        const { ok, text } = await $.http.fetch(nameUrl(uri), { timeoutMs: 10_000 })
+        const title: unknown = ok ? JSON.parse(text).title : undefined
+        if (typeof title === 'string' && title !== '' && before === erasures) names.set(uri, title)
+      } catch {
+        // A private playlist has no public name; it still plays.
+      }
+    }),
+  )
+  if (nameless.length > 0) await loadSaved($)
 }
 
 const togglePin = async ($: EngineInterface, uri: string) => {
@@ -383,14 +459,16 @@ const togglePin = async ($: EngineInterface, uri: string) => {
 const loadSaved = async ($: EngineInterface) => {
   const list = asPlaylists(await $.store.get('playlists'))
   const held = asPins(await $.store.get('pins'))
-  await update($, playlists, () => list)
+  await update($, playlists, () => list.map(named))
   await update($, pins, () => held)
 }
 
 const showPicker = async ($: EngineInterface, isOn: boolean) => {
   await loadSaved($)
   await update($, isPickerOn, () => isOn)
+  await update($, isErasing, () => false)
   if (isOn) await update($, isSearchOn, () => false)
+  if (isOn) void loadNames($)
   if (isOn && (await read($, account)).status === 'in') void loadLibrary($)
 }
 
@@ -401,39 +479,27 @@ const addPlaylist = async ($: EngineInterface, text: string) => {
     return
   }
 
-  let name = link.name
-  if (name === '') {
-    try {
-      const { ok, text: body } = await $.http.fetch(nameUrl(link.url), { timeoutMs: 10_000 })
-      const title: unknown = ok ? JSON.parse(body).title : undefined
-      if (typeof title === 'string') name = title
-    } catch {
-      // A private playlist has no public name; it still plays.
-    }
-  }
-  const added = { uri: link.uri, name: name || `未命名歌單 ${link.uri.slice(-4)}` }
-  await changePlaylists($, list => [...list.filter(one => one.uri !== added.uri), added])
+  await changePlaylists($, list => [...list.filter(one => one.uri !== link.uri), link])
+  await loadNames($)
 }
 
-const forgetRetired = async ($: EngineInterface) => {
-  for (const key of RETIRED) {
-    try {
-      await $.store.delete(key)
-    } catch {
-      // Another session holds the store: the next start tries again.
-    }
-  }
+const openPage = ($: EngineInterface, url: string) => $.process.run(['/usr/bin/open', url])
+
+/** Shows a song in the Spotify app, or the app alone. */
+const openInSpotify = async ($: EngineInterface, uri = '') => {
+  const target = uri.startsWith('spotify:') ? [uri] : ['-a', 'Spotify']
+  const { exitCode } = await $.process.run(['/usr/bin/open', ...target])
+  if (exitCode !== 0) $.ui.toast('無法開啟 Spotify')
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'spotify', description: '開啟 Spotify 播放面板' })
+    await $.command.register({ name: 'sidetrack', description: '開啟 Sidetrack 播放面板（for Spotify）' })
     void $.ui.open({ id: PANE, title: TITLE })
-    void forgetRetired($)
     await loadSaved($)
+    void loadNames($)
     // A sign-in under way ended with the code that was waiting for it.
-    const isReady = await isSetUp($)
-    await update($, hasClientId, () => isReady)
+    await loadSetup($)
     void isSignedIn($).then(isIn => setAccount($, isIn ? 'in' : 'out'))
     void refresh($)
     $.clock.every(POLL_MS, () => void poll($))
@@ -441,11 +507,11 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'spotify' }, async $ => {
+  on('command.run', { command: 'sidetrack' }, async $ => {
     await $.ui.open({ id: PANE, title: TITLE })
     void refresh($)
 
-    return { text: '已開啟 Spotify 面板。' }
+    return { text: '已開啟 Sidetrack 面板。' }
   })
 
   on('ui.message', { element: 'seek' }, async ($, e) => {
@@ -490,6 +556,8 @@ export const register: Register = on => {
     const isSearching = await read($, isSearchOn)
     const heard = await read($, like)
     const isRegistered = await read($, hasClientId)
+    const hasConsent = await read($, isAgreed)
+    const isAsking = await read($, isErasing)
     const Client = 'Client' in ui ? ui.Client : null
     const Input = 'Input' in ui ? ui.Input : null
 
@@ -506,6 +574,20 @@ export const register: Register = on => {
         </Box>
       )
 
+    // The terminal lists Svg too, but draws nothing for it: name the source there.
+    const Mark = e.surface === 'terminal' ? null : Svg
+    const logo = (uri = '') => (
+      <Box>
+        {Mark === null ? (
+          <Button key="open-spotify" label="在 Spotify 開啟" onPress={() => openInSpotify($, uri)} />
+        ) : (
+          <Button key="open-spotify" label="在 Spotify 開啟" plain onPress={() => openInSpotify($, uri)}>
+            <Mark source={LOGO} alt="Spotify" width={LOGO_WIDTH} height={LOGO_HEIGHT} />
+          </Button>
+        )}
+      </Box>
+    )
+
     const listed = pinnedFirst(
       [...mine, ...saved.filter(one => !mine.some(other => other.uri === one.uri))],
       pinned,
@@ -521,8 +603,8 @@ export const register: Register = on => {
         <Text
           wrap="truncate-end"
           weight={isCurrent ? 'semibold' : 'regular'}
-          {...(isCurrent ? { color: GREEN } : {})}
-          hover={{ color: GREEN }}
+          {...(isCurrent ? { color: ACCENT } : {})}
+          hover={{ color: ACCENT }}
         >
           {one.name || ' '}
         </Text>
@@ -549,7 +631,7 @@ export const register: Register = on => {
             <Text wrap="truncate-end">{hit.by === '' ? hit.name : `${hit.name}・${hit.by}`}</Text>
           ) : (
             <Box flexDirection="column" width={rowWidth}>
-              <Text wrap="truncate-end" hover={{ color: GREEN }}>{hit.name || ' '}</Text>
+              <Text wrap="truncate-end" hover={{ color: ACCENT }}>{hit.name || ' '}</Text>
               {hit.by !== '' && <Text size="footnote" dimColor wrap="truncate-end">{hit.by}</Text>}
             </Box>
           )}
@@ -624,26 +706,51 @@ export const register: Register = on => {
             )}
           </Box>
         ))}
-        {me.status === 'in' && (
+        {isAsking ? (
+          <Box flexDirection="column" gap="sm">
+            <Text size="footnote">會刪除登入資料、Client ID、貼上的歌單連結和釘選，無法復原。Spotify 裡的歌單不受影響。</Text>
+            <Box gap="sm" flexWrap="wrap">
+              <Button key="erase-confirm" label="確定刪除" onPress={() => eraseAll($)} />
+              <Button key="erase-cancel" label="取消" plain dimColor onPress={() => update($, isErasing, () => false)} />
+            </Box>
+          </Box>
+        ) : (
           <Box>
-            <Button key="sign-out" label="登出 Spotify" plain dimColor onPress={() => endSignIn($)} />
+            <Button
+              key="erase"
+              label={me.status === 'in' ? '登出並刪除資料' : '刪除這台電腦上的資料'}
+              plain
+              dimColor
+              onPress={() => update($, isErasing, () => true)}
+            />
           </Box>
         )}
       </Box>
     )
 
     const signInPart =
-      !isRegistered ? (
+      !hasConsent ? (
         <Box flexDirection="column" gap="sm">
-          <Text>登入後可以列出歌單、搜尋和按讚。先建立你自己的 Spotify 應用程式（需要 Premium）：</Text>
-          <Text size="footnote" dimColor>1. 在 Spotify 開發者網站按 Create app</Text>
+          <Text>登入後可以列出歌單、搜尋和按讚。登入前，請先閱讀使用者協議和隱私權政策。</Text>
+          <Box gap="sm" flexWrap="wrap">
+            <Button key="terms" label="使用者協議" onPress={() => openPage($, `${DOCS}/TERMS.md`)} />
+            <Button key="privacy" label="隱私權政策" onPress={() => openPage($, `${DOCS}/PRIVACY.md`)} />
+          </Box>
+          <Box>
+            <Button key="agree" label="我已閱讀並同意" variant="primary" onPress={() => giveConsent($)} />
+          </Box>
+        </Box>
+      ) : !isRegistered ? (
+        <Box flexDirection="column" gap="sm">
+          <Text>先建立你自己的 Spotify 應用程式（需要 Premium）：</Text>
+          <Text size="footnote" dimColor>1. 在 Spotify 開發者網站按 Create app，名稱不要含 Spotify</Text>
           <Text size="footnote" dimColor>{`2. Redirect URI 填 ${REDIRECT}`}</Text>
           <Text size="footnote" dimColor>3. 儲存後，把 Client ID 貼到下面（不要貼 Client Secret）</Text>
           <Box gap="sm" flexWrap="wrap">
             <Button
               key="open-dashboard"
               label="開啟開發者網站"
-              onPress={() => $.process.run(['/usr/bin/open', 'https://developer.spotify.com/dashboard/create'])}
+              onPress={() => openPage($, 'https://developer.spotify.com/dashboard/create')}
             />
             <Button
               key="copy-redirect"
@@ -740,6 +847,7 @@ export const register: Register = on => {
         <Box flexDirection="column" gap="sm">
           <Text dimColor>目前沒有播放中的歌曲。</Text>
           <Button key="play" label="播放" variant="primary" onPress={() => act($, 'play')} />
+          {logo()}
           {me.status === 'in' && searchPart}
           {picker}
         </Box>
@@ -787,21 +895,47 @@ export const register: Register = on => {
             <Text weight="semibold" wrap="truncate-end">{track.name}</Text>
             <Text size="footnote" dimColor wrap="truncate-end">{track.artist}</Text>
           </Box>
+          {Mark === null ? (
+            <Text size="footnote" dimColor>Spotify</Text>
+          ) : (
+            <Box flexShrink={0}>
+              <Mark source={LOGO} alt="Spotify" width={LOGO_WIDTH} height={LOGO_HEIGHT} />
+            </Box>
+          )}
         </Box>
       )
     }
 
+    const picture = sizedCover(COVER_COLUMNS)
+    // Beside the cover and the like button, with the gaps between them.
+    const titleWidth = Math.max(8, rowWidth - 5 - (picture === null ? 0 : COVER_COLUMNS + 2))
+    const title = <Text size="heading" weight="semibold" wrap={Svg === null ? 'truncate-end' : 'wrap'}>{track.name}</Text>
+
     return (
       <Box flexDirection="column" gap="lg">
         <Box gap="md" alignItems="center">
-          {sizedCover(12)}
+          {Svg === null || picture === null ? (
+            picture
+          ) : (
+            <Box flexShrink={0}>
+              <Button key="open-cover" label="在 Spotify 開啟這首歌" plain onPress={() => openInSpotify($, track.uri)}>
+                {picture}
+              </Button>
+            </Box>
+          )}
           <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
-            <Text size="heading" weight="semibold" wrap="truncate-end">{track.name}</Text>
+            {Svg === null ? (
+              title
+            ) : (
+              <Button key="open-title" label={track.name || ' '} plain onPress={() => openInSpotify($, track.uri)}>
+                <Box width={titleWidth}>{title}</Box>
+              </Button>
+            )}
             <Text wrap="truncate-end">{track.artist}</Text>
             <Text size="footnote" dimColor wrap="truncate-end">{track.album}</Text>
           </Box>
           {isSong(track.uri) &&
-            control('like', isLiked ? '取消按讚' : '按讚', heart(isLiked), () => toggleLike($, track.uri, isLiked))}
+            control('like', isLiked ? '取消按讚' : '按讚', likeIcon(isLiked, INK), () => toggleLike($, track.uri, isLiked))}
         </Box>
 
         <Box flexDirection="column" gap="xs">
@@ -815,7 +949,7 @@ export const register: Register = on => {
             />
           ) : (
             <Box flexDirection="column" gap="xs">
-              {bar(seconds, track.duration, GREEN)}
+              {bar(seconds, track.duration, ACCENT)}
               <Box justifyContent="space-between">
                 <Text size="caption" dimColor tabular>{clock(seconds)}</Text>
                 <Text size="caption" dimColor tabular>{clock(track.duration)}</Text>
@@ -871,6 +1005,7 @@ export const register: Register = on => {
           </Box>
         </Box>
 
+        {logo(track.uri)}
         {isSearching && searchPart}
         {isPicking && picker}
       </Box>

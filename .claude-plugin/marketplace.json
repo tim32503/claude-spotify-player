@@ -1,16 +1,19 @@
 {
-  "name": "claude-spotify-player",
+  "name": "sidetrack",
   "owner": {
     "name": "兩盒"
   },
   "plugins": [
     {
-      "name": "spotify-player",
+      "name": "sidetrack",
       "source": "./player"
     },
     {
       "name": "synced-lyrics",
       "source": "./lyrics"
     }
-  ]
+  ],
+  "renames": {
+    "spotify-player": "sidetrack"
+  }
 }
