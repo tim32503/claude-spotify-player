@@ -1,12 +1,14 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
+import { ACCENT } from '../hooks/icons'
+
 const PANE = {
-  plugin: 'spotify-player',
+  plugin: 'sidetrack',
   component: 'Pane',
-  requestId: 'spotify',
+  requestId: 'sidetrack',
   props: {
-    title: 'Spotify',
+    title: 'Sidetrack',
     isFocused: false,
     bodyColumns: 40,
     placement: 'dock',
@@ -24,7 +26,7 @@ test('shows the track and sends controls, on every surface', async ($, on) => {
   const scripts: string[] = []
   const time = mock.clock(on)
   mock.store(on)
-  on('command.register', () => ({ value: { command: 'spotify' } }))
+  on('command.register', () => ({ value: { command: 'sidetrack' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('process.run', (_, e) => {
@@ -57,7 +59,7 @@ for (const [name, answer, words] of [
     const time = mock.clock(on)
   mock.store(on)
     on('ui.open', () => ({ value: { isPlaced: true } }))
-    on('command.register', () => ({ value: { command: 'spotify' } }))
+    on('command.register', () => ({ value: { command: 'sidetrack' } }))
     on('session.start', (_, e) => ({ cwd: e.cwd }))
     on('process.run', () => answer)
     await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -73,11 +75,11 @@ test('polls only while the pane is open', async ($, on) => {
   mock.store(on)
   let isOpen = true
   let runs = 0
-  on('command.register', () => ({ value: { command: 'spotify' } }))
+  on('command.register', () => ({ value: { command: 'sidetrack' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.panes', () => ({
     value: isOpen
-      ? [{ id: 'spotify', title: 'Spotify', isShown: true, isFocused: false, isPlaced: true }]
+      ? [{ id: 'sidetrack', title: 'Sidetrack', isShown: true, isFocused: false, isPlaced: true }]
       : [],
   }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -99,65 +101,57 @@ const answered = (body: unknown, status = 200) => ({
   value: { status, ok: status === 200, headers: {}, text: JSON.stringify(body) },
 })
 
-test('shows the song alone when minimized, and forgets what lyrics and DJ mode stored', async ($, on) => {
+test('shows the song and its source alone when minimized', async ($, on) => {
   const time = mock.clock(on)
-  const held = new Map<string, unknown>([
-    ['isLyricsOn', true],
-    ['djOrder', 'key'],
-    ['tempos', { zzzzzzzzzz: [120, 0, 1] }],
-    ['pins', ['spotify:playlist:abcdefghij']],
-  ])
-  on('store.get', (_, e) => ({ value: held.get(e.key) }))
-  on('store.delete', (_, e) => {
-    held.delete(e.key)
-    return { value: undefined }
-  })
-  const urls: string[] = []
-  on('command.register', () => ({ value: { command: 'spotify' } }))
+  mock.store(on)
+  on('command.register', () => ({ value: { command: 'sidetrack' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('process.run', () => ran(TRACK))
-  on('http.fetch', (_, e) => {
-    urls.push(e.url)
-    return answered({}, 404)
-  })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await time.settle()
-  expect(urls.length).toBe(0)
-  expect([...held.keys()].join(' ')).toBe('pins')
-
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ key: 'lyrics' })).toBeUndefined()
-  expect(await ui.find({ key: 'dj' })).toBeUndefined()
-  await ui.unmount()
-  const widget = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
-  expect(await widget.find({ type: 'Text', text: /測試曲/ })).toBeDefined()
-  expect(await widget.find({ type: 'Button' })).toBeUndefined()
-  await widget.unmount()
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const widget = await $.ui.mount({ ...PANE, surface, props: { ...PANE.props, placement: 'widget' } })
+    expect(await widget.find({ type: 'Text', text: /測試曲/ })).toBeDefined()
+    expect(await widget.find({ type: 'Button' })).toBeUndefined()
+    const mark = (await widget.find({ type: 'Svg' })) ?? (await widget.find({ type: 'Text', text: 'Spotify' }))
+    expect(mark === undefined ? surface : 'marked').toBe('marked')
+    await widget.unmount()
+  }
 })
 
-test('starts even when the store cannot be written', async ($, on) => {
+test('leads back to the song in Spotify, on every surface', async ($, on) => {
   const time = mock.clock(on)
-  on('store.get', () => ({ value: undefined }))
-  on('store.delete', () => {
-    throw new Error('locked')
-  })
-  on('command.register', () => ({ value: { command: 'spotify' } }))
+  mock.store(on)
+  const opened: string[] = []
+  on('command.register', () => ({ value: { command: 'sidetrack' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('process.run', () => ran(TRACK))
+  on('process.run', (_, e) => {
+    if (e.argv[0] === '/usr/bin/open') opened.push(e.argv.slice(1).join(' '))
+    return ran(TRACK)
+  })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await time.settle()
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /測試曲/ })).toBeDefined()
-  await ui.unmount()
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const isDrawn = (await ui.find({ type: 'Svg' })) !== undefined
+    expect(surface === 'terminal' ? (await ui.find({ key: 'open-spotify' }))?.text : isDrawn).toBe(surface === 'terminal' ? '在 Spotify 開啟' : true)
+    await ui.press({ key: 'open-spotify' })
+    expect(opened.pop()).toBe('spotify:track:zzzzzzzzzz')
+    if ((await ui.find({ type: 'Svg' })) !== undefined) {
+      await ui.press({ key: 'open-title' })
+      expect(opened.pop()).toBe('spotify:track:zzzzzzzzzz')
+    }
+    await ui.unmount()
+  }
 })
 
 test('dragging the bar seeks once, on release, and keeps its place meanwhile', async ($, on) => {
   const time = mock.clock(on)
   mock.store(on)
   const scripts: string[] = []
-  on('command.register', () => ({ value: { command: 'spotify' } }))
+  on('command.register', () => ({ value: { command: 'sidetrack' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('process.run', (_, e) => {
@@ -186,11 +180,26 @@ test('dragging the bar seeks once, on release, and keeps its place meanwhile', a
   await ui.unmount()
 })
 
+/** A store the test can look into. */
+const keep = (on: On, entries: Record<string, unknown> = {}) => {
+  const held = new Map(Object.entries(entries))
+  on('store.get', (_, e) => ({ value: held.get(e.key) }))
+  on('store.set', (_, e) => {
+    held.set(e.key, e.value)
+    return { value: undefined }
+  })
+  on('store.delete', (_, e) => {
+    held.delete(e.key)
+    return { value: undefined }
+  })
+  return held
+}
+
 test('saves a pasted playlist, plays it, and removes it', async ($, on) => {
   const time = mock.clock(on)
-  mock.store(on)
+  const held = keep(on)
   const scripts: string[] = []
-  on('command.register', () => ({ value: { command: 'spotify' } }))
+  on('command.register', () => ({ value: { command: 'sidetrack' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.toast', () => ({ value: undefined }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -217,6 +226,8 @@ test('saves a pasted playlist, plays it, and removes it', async ($, on) => {
   expect(await ui.find({ key: 'add-2' })).toBeUndefined()
   expect(await ui.find({ type: 'Button', text: /Focus/ })).toBeDefined()
   expect(await ui.find({ type: 'Button', text: /工作用/ })).toBeDefined()
+  expect(JSON.stringify(held.get('playlists')).includes('工作用')).toBe(true)
+  expect(JSON.stringify(held.get('playlists')).includes('Focus')).toBe(false)
 
   await ui.press({ key: 'play-spotify:playlist:37i9dQZF1DXcBWIGoYBM5M' })
   expect(scripts.some(s => s.endsWith('play track "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"'))).toBe(true)
@@ -233,13 +244,16 @@ test('saves a pasted playlist, plays it, and removes it', async ($, on) => {
 const CLIENT_ID = '0123456789abcdef0123456789abcdef'
 
 const spotify = (on: On, held: object | null, mayLike = () => true) => {
-  const seen = { keychain: held === null ? '' : btoa(JSON.stringify(held)), calls: [] as string[], argv: [] as string[] }
+  const seen = { toasts: [] as string[], deleteCode: 0, beforeToken: async () => {}, oldKeychain: 'old', keychain: held === null ? '' : btoa(JSON.stringify(held)), calls: [] as string[], argv: [] as string[] }
   let access = 1
   let isLiked = true
-  on('command.register', () => ({ value: { command: 'spotify' } }))
+  on('command.register', () => ({ value: { command: 'sidetrack' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.panes', () => ({ value: [] }))
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_, e) => {
+    seen.toasts.push(JSON.stringify(e))
+    return { value: undefined }
+  })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('process.run', (_, e) => {
     seen.argv.push(e.argv.join(' '))
@@ -251,13 +265,20 @@ const spotify = (on: On, held: object | null, mayLike = () => true) => {
       seen.keychain = / -w (\S+)/.exec(String(e.init?.stdin ?? ''))?.[1] ?? ''
       return ran('')
     }
+    // The mod's former name had an item of its own.
+    if (e.argv[1] === 'delete-generic-password' && seen.deleteCode !== 0) return ran('', seen.deleteCode)
+    if (e.argv.includes('claude-spotify-player')) {
+      seen.oldKeychain = ''
+      return ran('')
+    }
     if (e.argv[1] === 'delete-generic-password') seen.keychain = ''
     if (e.argv[0] === '/usr/bin/security') return ran(seen.keychain, seen.keychain === '' ? 44 : 0)
     return ran(TRACK)
   })
-  on('http.fetch', (_, e) => {
+  on('http.fetch', async (_, e) => {
     seen.calls.push(`${e.init?.method ?? 'GET'} ${e.url} ${e.init?.body ?? ''}`)
     if (e.url.endsWith('/api/token')) {
+      await seen.beforeToken()
       access += 1
       return answered({ access_token: `access-${access}`, refresh_token: `refresh-${access}`, expires_in: 3600 })
     }
@@ -294,13 +315,19 @@ const spotify = (on: On, held: object | null, mayLike = () => true) => {
 
 test('signs in, lists playlists, and cycles to repeat one', async ($, on) => {
   const time = mock.clock(on)
-  mock.store(on)
+  const held = keep(on)
   const seen = spotify(on, null)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await time.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'picker' })
   expect(await ui.find({ key: 'sign-in' })).toBeUndefined()
+  expect(await ui.find({ key: 'client-id' })).toBeUndefined()
+  await ui.press({ key: 'terms' })
+  await ui.press({ key: 'privacy' })
+  expect(seen.argv.filter(line => /^\/usr\/bin\/open https:.*(TERMS|PRIVACY)\.md$/.test(line)).length).toBe(2)
+  await ui.press({ key: 'agree' })
+  await time.settle()
   await ui.input({ key: 'client-id', text: 'nonsense' })
   await time.settle()
   expect(await ui.find({ key: 'client-id' })).toBeDefined()
@@ -314,6 +341,7 @@ test('signs in, lists playlists, and cycles to repeat one', async ($, on) => {
   expect(/code_verifier=[\w-]{43,128}(&|$)/.test(exchange)).toBe(true)
   expect(exchange.includes(`client_id=${CLIENT_ID}`)).toBe(true)
   expect(exchange.includes('client_secret')).toBe(false)
+  expect(seen.oldKeychain).toBe('')
   expect(seen.argv.some(line => line.includes('refresh-2') || line.includes(seen.keychain))).toBe(false)
   expect(await ui.find({ key: 'play-spotify:playlist:abcdefghij0' })).toBeDefined()
   expect(await ui.find({ key: 'play-spotify:playlist:abcdefghij9' })).toBeUndefined()
@@ -338,17 +366,140 @@ test('signs in, lists playlists, and cycles to repeat one', async ($, on) => {
   expect(await ui.find({ key: 'play-spotify:playlist:abcdefghij9' })).toBeUndefined()
 
   await ui.press({ key: 'manage' })
-  await ui.press({ key: 'sign-out' })
+  await ui.press({ key: 'pin-spotify:playlist:abcdefghij9' })
+  await ui.press({ key: 'erase' })
+  await ui.press({ key: 'erase-cancel' })
+  expect(seen.keychain === '').toBe(false)
+  await ui.press({ key: 'erase' })
+  await ui.press({ key: 'erase-confirm' })
   await time.settle()
   await ui.press({ key: 'manage' })
   expect(seen.keychain).toBe('')
-  expect(await ui.find({ key: 'sign-in' })).toBeDefined()
+  expect(held.size).toBe(0)
+  expect(await ui.find({ key: 'agree' })).toBeDefined()
+  expect(await ui.find({ key: 'play-spotify:playlist:abcdefghij0' })).toBeUndefined()
+  await ui.unmount()
+})
+
+for (const [flow, isAgreeing] of [['sign-in', false], ['renewal', false], ['sign-in', true], ['renewal', true]] as const) {
+  test(`erasing during a ${flow} leaves no sign-in behind${isAgreeing ? ', agreed again or not' : ''}`, async ($, on) => {
+    const time = mock.clock(on, { now: 1_000_000 })
+    const held = keep(on, { clientId: CLIENT_ID, agreedTo: '2026-12-31', pins: ['spotify:playlist:abcdefghij'] })
+    const seen = spotify(on, flow === 'sign-in' ? null : { access: 'old', refresh: 'r', expiresAt: 5 })
+    let answer = () => {}
+    const answered = new Promise<void>(resolve => {
+      answer = resolve
+    })
+    seen.beforeToken = () => answered
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await time.settle()
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'picker' })
+    if (flow === 'sign-in') await ui.press({ key: 'sign-in' })
+    await time.settle()
+    expect(seen.calls.some(call => call.includes('/api/token'))).toBe(true)
+    await ui.press({ key: 'manage' })
+    await ui.press({ key: 'erase' })
+    await ui.press({ key: 'erase-confirm' })
+    await ui.press({ key: 'manage' })
+    if (isAgreeing) await ui.press({ key: 'agree' })
+    answer()
+    await time.settle()
+    expect(seen.keychain).toBe('')
+    expect(seen.oldKeychain).toBe('')
+    expect([...held.keys()].join(' ')).toBe(isAgreeing ? 'agreedTo' : '')
+    expect(seen.calls.some(call => call.includes('api.spotify.com'))).toBe(false)
+    expect(await ui.find({ key: isAgreeing ? 'client-id' : 'agree' })).toBeDefined()
+    await ui.unmount()
+  })
+}
+
+test('asks Spotify nothing once another session withdrew the agreement', async ($, on) => {
+  const time = mock.clock(on)
+  const held = keep(on, { clientId: CLIENT_ID, agreedTo: '2026-12-31' })
+  const seen = spotify(on, { access: 'a', refresh: 'r', expiresAt: 9_999_999 })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await time.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'picker' })
+  await time.settle()
+  expect(await ui.find({ key: 'play-spotify:playlist:abcdefghij0' })).toBeDefined()
+  held.delete('agreedTo')
+  const before = seen.calls.length
+  await ui.press({ key: 'repeat' })
+  await time.settle()
+  expect(seen.calls.length).toBe(before)
+  expect(await ui.find({ key: 'play-spotify:playlist:abcdefghij0' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('says so when the keychain cannot be emptied', async ($, on) => {
+  const time = mock.clock(on)
+  mock.store(on, { clientId: CLIENT_ID, agreedTo: '2026-12-31' })
+  const seen = spotify(on, { access: 'a', refresh: 'r', expiresAt: 9_999_999 })
+  seen.deleteCode = 36
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await time.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'picker' })
+  await ui.press({ key: 'manage' })
+  await ui.press({ key: 'erase' })
+  await ui.press({ key: 'erase-confirm' })
+  await time.settle()
+  expect(seen.toasts.some(text => text.includes('沒有刪乾淨'))).toBe(true)
+  expect(seen.toasts.some(text => text.includes('已登出'))).toBe(false)
+  seen.deleteCode = 44
+  await ui.press({ key: 'erase' })
+  await ui.press({ key: 'erase-confirm' })
+  await time.settle()
+  expect(seen.toasts.some(text => text.includes('已登出'))).toBe(true)
+  await ui.unmount()
+})
+
+test('names saved links after a restart, with nothing playing', async ($, on) => {
+  const time = mock.clock(on)
+  const link = (id: string) => ({ uri: `spotify:playlist:${id}`, name: '' })
+  mock.store(on, { playlists: [link('publicpublic'), link('privateabcd')] })
+  on('command.register', () => ({ value: { command: 'sidetrack' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('process.run', () => ran('idle\n'))
+  on('http.fetch', (_, e) => (e.url.includes('publicpublic') ? answered({ title: 'Focus' }) : answered({}, 404)))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await time.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Button', text: /Focus/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /未命名歌單 abcd/ })).toBeDefined()
+  expect(await ui.find({ key: 'open-spotify' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('does not wear Spotify green', () => {
+  expect(ACCENT.toLowerCase() === '#1db954' || ACCENT.toLowerCase() === '#1ed760').toBe(false)
+})
+
+test('stays signed out until the terms are agreed to', async ($, on) => {
+  const time = mock.clock(on)
+  mock.store(on, { clientId: CLIENT_ID, agreedTo: '2020-01-01' })
+  const seen = spotify(on, { access: 'a', refresh: 'r', expiresAt: 9_999_999 })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await time.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'like' })
+  await time.settle()
+  expect(await ui.find({ key: 'agree' })).toBeDefined()
+  expect(seen.calls.length).toBe(0)
+  expect(seen.argv.some(line => line.includes('/usr/bin/perl'))).toBe(false)
+  // Agreeing goes on with the sign-in still held.
+  await ui.press({ key: 'agree' })
+  await time.settle()
+  expect(await ui.find({ key: 'play-spotify:playlist:abcdefghij0' })).toBeDefined()
   await ui.unmount()
 })
 
 test('renews an expired sign-in and keeps the new refresh token', async ($, on) => {
   const time = mock.clock(on, { now: 1_000_000 })
-  mock.store(on, { clientId: CLIENT_ID })
+  mock.store(on, { clientId: CLIENT_ID, agreedTo: '2026-12-31' })
   const seen = spotify(on, { access: 'old', refresh: 'refresh-old', expiresAt: 5 })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await time.settle()
@@ -363,7 +514,7 @@ test('renews an expired sign-in and keeps the new refresh token', async ($, on) 
 
 test('searches, plays a song within its album, and clears', async ($, on) => {
   const time = mock.clock(on)
-  mock.store(on, { clientId: CLIENT_ID })
+  mock.store(on, { clientId: CLIENT_ID, agreedTo: '2026-12-31' })
   const seen = spotify(on, { access: 'a', refresh: 'r', expiresAt: 9_999_999 })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await time.settle()
@@ -408,7 +559,7 @@ test('searches, plays a song within its album, and clears', async ($, on) => {
 
 test('shows, removes and adds a like', async ($, on) => {
   const time = mock.clock(on)
-  mock.store(on, { clientId: CLIENT_ID })
+  mock.store(on, { clientId: CLIENT_ID, agreedTo: '2026-12-31' })
   const seen = spotify(on, { access: 'a', refresh: 'r', expiresAt: 9_999_999 })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await time.settle()
@@ -419,14 +570,16 @@ test('shows, removes and adds a like', async ($, on) => {
   await ui.press({ key: 'like' })
   expect(seen.calls.some(call => call.startsWith('DELETE') && call.includes('uris=spotify%3Atrack%3Azzzzzzzzzz'))).toBe(true)
   expect((await ui.find({ key: 'like' }))?.text).toBe('按讚')
+  expect(seen.toasts.at(-1)?.includes('已從「按讚的歌曲」移除')).toBe(true)
   await ui.press({ key: 'like' })
+  expect(seen.toasts.at(-1)?.includes('已加入「按讚的歌曲」')).toBe(true)
   expect((await ui.find({ key: 'like' }))?.text).toBe('取消按讚')
   await ui.unmount()
 })
 
 test('a sign-in from before likes asks for consent once', async ($, on) => {
   const time = mock.clock(on)
-  mock.store(on, { clientId: CLIENT_ID })
+  mock.store(on, { clientId: CLIENT_ID, agreedTo: '2026-12-31' })
   let mayLike = false
   const seen = spotify(on, { access: 'a', refresh: 'r', expiresAt: 9_999_999 }, () => mayLike)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -443,9 +596,9 @@ test('a sign-in from before likes asks for consent once', async ($, on) => {
 test('is not redrawn while a song plays, yet the time moves on', async ($, on) => {
   const time = mock.clock(on)
   mock.store(on)
-  on('command.register', () => ({ value: { command: 'spotify' } }))
+  on('command.register', () => ({ value: { command: 'sidetrack' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('ui.panes', () => ({ value: [{ id: 'spotify', title: 'Spotify' }] as never }))
+  on('ui.panes', () => ({ value: [{ id: 'sidetrack', title: 'Sidetrack' }] as never }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   let ms = 13_000
   on('process.run', () => ran(TRACK.replace('paused', 'playing').replace('13000', String(ms))))

@@ -7,7 +7,11 @@ const TOKEN_URL = 'https://accounts.spotify.com/api/token'
 const SCOPES =
   'playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-library-read user-library-modify'
 const WAIT_S = 300
-const KEYCHAIN = ['-a', 'spotify-player', '-s', 'claude-spotify-player']
+const KEYCHAIN = ['-a', 'sidetrack', '-s', 'sidetrack']
+// Where the mod kept its sign-in under its former name.
+const OLD_KEYCHAIN = ['-a', 'spotify-player', '-s', 'claude-spotify-player']
+/** The date on TERMS.md: a new one asks everyone to agree again. */
+const AGREEMENT = '2026-12-31'
 
 type Tokens = { access: string; refresh: string; expiresAt: number }
 
@@ -23,7 +27,7 @@ while (my $client = $server->accept) {
   my $line = <$client>;
   if (defined $line && $line =~ m{^GET /callback\\?(\\S+) HTTP}) {
     my $query = $1;
-    print $client "HTTP/1.1 200 OK\\r\\nContent-Type: text/html; charset=utf-8\\r\\nConnection: close\\r\\n\\r\\n<meta charset=utf-8><title>Spotify</title><p style='font:18px sans-serif;margin:3em'>\\xe5\\xae\\x8c\\xe6\\x88\\x90\\xef\\xbc\\x8c\\xe5\\x8f\\xaf\\xe4\\xbb\\xa5\\xe9\\x97\\x9c\\xe6\\x8e\\x89\\xe9\\x80\\x99\\xe5\\x80\\x8b\\xe5\\x88\\x86\\xe9\\xa0\\x81\\xe4\\xba\\x86\\xe3\\x80\\x82</p>";
+    print $client "HTTP/1.1 200 OK\\r\\nContent-Type: text/html; charset=utf-8\\r\\nConnection: close\\r\\n\\r\\n<meta charset=utf-8><title>Sidetrack</title><p style='font:18px sans-serif;margin:3em'>\\xe5\\xae\\x8c\\xe6\\x88\\x90\\xef\\xbc\\x8c\\xe5\\x8f\\xaf\\xe4\\xbb\\xa5\\xe9\\x97\\x9c\\xe6\\x8e\\x89\\xe9\\x80\\x99\\xe5\\x80\\x8b\\xe5\\x88\\x86\\xe9\\xa0\\x81\\xe4\\xba\\x86\\xe3\\x80\\x82</p>";
     close $client; print $query; exit 0;
   }
   print $client "HTTP/1.1 404 Not Found\\r\\nConnection: close\\r\\n\\r\\n" if defined $line;
@@ -61,6 +65,22 @@ export async function setUp($: EngineInterface, text: string) {
   return true
 }
 
+async function readAgreement($: EngineInterface) {
+  const held = await $.store.get('agreedTo')
+
+  return typeof held === 'string' && held.startsWith(AGREEMENT) ? held : ''
+}
+
+export async function hasAgreed($: EngineInterface) {
+  return (await readAgreement($)) !== ''
+}
+
+// Each agreement is told from the last, so that a sign-in from before an erasure
+// does not pass for one the person agreed to afterwards.
+export async function agree($: EngineInterface) {
+  await $.store.set('agreedTo', `${AGREEMENT} ${random()}`)
+}
+
 async function readTokens($: EngineInterface): Promise<Tokens | null> {
   try {
     const { exitCode, stdout } = await $.process.run([
@@ -77,12 +97,22 @@ async function readTokens($: EngineInterface): Promise<Tokens | null> {
   }
 }
 
-// Through stdin: an argument would show the tokens in the process list.
-async function writeTokens($: EngineInterface, tokens: Tokens) {
+/**
+ * Keeps the tokens got under `agreement`; false when the person erased their
+ * data since. Erasing
+ * withdraws the agreement before it empties the keychain, so whichever comes
+ * last, this check or that deletion, leaves no tokens behind.
+ */
+async function writeTokens($: EngineInterface, tokens: Tokens, agreement: string): Promise<boolean> {
+  // Through stdin: an argument would show the tokens in the process list.
   await $.process.run(['/usr/bin/security', '-i'], {
     stdin: `add-generic-password -U ${KEYCHAIN.join(' ')} -w ${btoa(JSON.stringify(tokens))}\n`,
   })
   if ((await readTokens($))?.refresh !== tokens.refresh) throw new Error('無法把登入資料存進鑰匙圈')
+  if (agreement !== '' && (await readAgreement($)) === agreement) return true
+  await signOut($)
+
+  return false
 }
 
 async function askForTokens(
@@ -107,11 +137,12 @@ async function askForTokens(
 }
 
 export async function isSignedIn($: EngineInterface) {
-  return (await isSetUp($)) && (await readTokens($)) !== null
+  return (await isSetUp($)) && (await hasAgreed($)) && (await readTokens($)) !== null
 }
 
 /** Signs in through the browser; throws with words for the person. */
 export async function signIn($: EngineInterface) {
+  const agreement = await readAgreement($)
   const verifier = random()
   const state = random()
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
@@ -143,24 +174,32 @@ export async function signIn($: EngineInterface) {
     '',
   )
   if (tokens === null) throw new Error('Spotify 拒絕了這次登入，請再試一次')
-  await writeTokens($, tokens)
+  if (!(await writeTokens($, tokens, agreement))) throw new Error('登入已取消')
+  await $.process.run(['/usr/bin/security', 'delete-generic-password', ...OLD_KEYCHAIN])
 }
 
+/** Empties the keychain; throws when anything may be left in it. */
 export async function signOut($: EngineInterface) {
-  await $.process.run(['/usr/bin/security', 'delete-generic-password', ...KEYCHAIN])
+  let isEmpty = true
+  for (const item of [KEYCHAIN, OLD_KEYCHAIN]) {
+    const { exitCode } = await $.process.run(['/usr/bin/security', 'delete-generic-password', ...item])
+    // 44: there was no such item.
+    if (exitCode !== 0 && exitCode !== 44) isEmpty = false
+  }
+  if (!isEmpty) throw new Error('無法從鑰匙圈刪除登入資料')
 }
 
 // Sessions share one keychain entry, and a refresh may retire the old refresh
 // token: when another session got there first, use what it stored.
 async function freshTokens($: EngineInterface, stale: string | null): Promise<Tokens | null> {
-  const held = await readTokens($)
+  const agreement = await readAgreement($)
+  const held = agreement === '' ? null : await readTokens($)
   if (held === null) return null
   if (held.access !== stale && held.expiresAt - 60_000 > (await $.clock.now())) return held
 
   const renewed = await askForTokens($, { grant_type: 'refresh_token', refresh_token: held.refresh }, held.refresh)
   if (renewed !== null) {
-    await writeTokens($, renewed)
-    return renewed
+    return (await writeTokens($, renewed, agreement)) ? renewed : null
   }
   const later = await readTokens($)
 
